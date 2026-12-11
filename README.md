@@ -5,7 +5,7 @@
 # Nightfall
 
 **Turn your PC's screens off from your phone.**<br>
-A bedtime remote for Windows, over your home Wi-Fi or Tailscale.
+A bedtime remote for Windows: the screens, the sound, Spotify and YouTube, over your home Wi-Fi or Tailscale.
 
 [![Download](https://img.shields.io/github/v/release/quorraa/Nightfall?style=flat-square&label=download&color=3b4a7a)](https://github.com/quorraa/Nightfall/releases/latest)
 [![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%26%2011-3b4a7a?style=flat-square)](#install)
@@ -126,6 +126,65 @@ lets you:
 - remove it (or use **Settings › Apps**). Removing deletes its settings too (the Spotify sign-in,
   the certificate your phone trusts, screen layouts) unless you tick **Keep my settings**, handy
   when you mean to install it again.
+
+## Sound, Spotify and YouTube
+
+<table>
+  <tr>
+    <td rowspan="2" align="center" valign="middle" width="34%">
+      <img src="docs/media/walkthrough.gif" width="260" alt="On a phone: the sound strip opens the Playing tab, the video skips ahead five seconds, a Spotify search for night drive plays a song on the PC, a YouTube search for ocean waves plays a video in Chrome, then the screens are set to show the Rain scene at bedtime"><br>
+      <sub>From bed, in real time · <a href="docs/media/walkthrough.mp4">MP4</a></sub>
+    </td>
+    <td align="center" valign="top">
+      <img src="docs/media/phone-playing.jpg" width="190" alt="The Playing tab: play, pause, next and previous, volume, Sound off with the screens, and a YouTube video in Chrome with a seek bar and 5-second jumps"><br>
+      <sub>What's playing</sub>
+    </td>
+    <td align="center" valign="top">
+      <img src="docs/media/phone-spotify.jpg" width="190" alt="The Spotify tab: songs, a playlist and an album found for night drive"><br>
+      <sub>Spotify</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top">
+      <img src="docs/media/phone-youtube.jpg" width="190" alt="The YouTube tab: three videos found for ocean waves, with channel, views and length"><br>
+      <sub>YouTube in the PC's browser</sub>
+    </td>
+    <td align="center" valign="top">
+      <img src="docs/media/phone-screens.jpg" width="190" alt="At bedtime, the screens: turn off, dim, or show a scene, with Rain picked from seven scenes"><br>
+      <sub>What the screens do at bedtime</sub>
+    </td>
+  </tr>
+</table>
+
+<sub>Recorded with made-up songs, videos and artwork; nothing here is a real account.</sub>
+
+## On the monitors
+
+When the screens show a scene at bedtime, every monitor gets one of these (or the lake, lighthouse
+or desert below, with their lights out), kept dim and slow:
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/media/screen-aurora.jpg" width="400" alt="Aurora: green northern lights over a snowy ridge, reflected in a lake, pines in the foreground"><br>
+      <b>Aurora</b><br><sub>Northern lights over a snowy ridge</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/media/screen-embers.jpg" width="400" alt="Embers: orange sparks drifting up from a low fire in the dark"><br>
+      <b>Embers</b><br><sub>Sparks drifting up from a low fire</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/media/screen-abyss.jpg" width="400" alt="Deep sea: jellyfish glowing in dark water under faint light shafts"><br>
+      <b>Deep sea</b><br><sub>Jellyfish glowing in the dark</sub>
+    </td>
+    <td align="center">
+      <img src="docs/media/screen-rain.jpg" width="400" alt="Rain: raindrops on a window, blurred city lights beyond"><br>
+      <b>Rain</b><br><sub>Rain on the glass, city lights beyond</sub>
+    </td>
+  </tr>
+</table>
 
 ## Scenes
 
