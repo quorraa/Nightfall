@@ -57,7 +57,8 @@ cloud: your phone talks straight to your PC.
 
 Installing puts Nightfall in `C:\Program Files\Nightfall`, starts it in the background each time
 you sign in (and again if it ever stops), and opens port **39847** in Windows Firewall for your
-home network only. Opening a newer `nightfall.exe` offers to update.
+home network only. Opening a newer `nightfall.exe` (or a different build of the same version)
+offers to update, and shows the installed version and the new one side by side.
 
 ### Away from home
 
@@ -85,14 +86,46 @@ from home**. It links to the Windows download and shows QR codes for the iPhone 
 watch the light burn down. **Wake screens** turns them back on from bed. The button in the corner
 switches between the scenes, and your phone remembers the one you chose.
 
-**On the PC**, open **Nightfall** from the Start menu. It shows whether Nightfall is running and the
-addresses to open on your phone, and lets you:
+**What the screens do at bedtime** (the screen button under the slider):
+
+- **Turn off**: as before. A key or the mouse wakes them.
+- **Dim**: monitors that accept brightness over their cable (DDC/CI) go to their lowest setting,
+  the rest get a dark layer. The first key or mouse move puts every screen back as it was, and if
+  the PC restarts in the meantime Nightfall puts the brightness back when it starts.
+- **Show a scene**: a slow night scene fills every monitor (aurora, embers, deep sea, rain, lake,
+  lighthouse, desert), shown in Microsoft Edge. A key or the mouse closes it.
+
+**Sound**: when something is playing on the PC, a strip above the controls shows it. Tap play or
+next there, or tap the title for the full controls: previous, play, next, volume and mute. **Sound
+off** fades the sound out over 30 seconds and pauses it, either when the screens go dark (on by
+default) or after 15 minutes to an hour and a half.
+
+**Spotify**: search songs, playlists, albums and artists from the phone and play them in Spotify
+on the PC. It needs a free Spotify developer app once: the phone's Spotify tab walks through it,
+and you approve it in the PC's browser. Starting playback from the phone needs Spotify Premium;
+without it, Nightfall opens the song in the Spotify app on the PC. The sign-in is kept encrypted for
+your Windows account.
+
+**YouTube and the browser**: install the Nightfall helper extension (`nightfall-extension.zip` in
+the [latest release](https://github.com/quorraa/Nightfall/releases/latest), unzipped, or the
+`extension` folder here; see its [README](extension/README.md)) in Chrome, Edge, Brave or Firefox.
+The phone can then search YouTube and play a result, show what is playing in each browser, play,
+pause, skip, seek (5 seconds back or ahead, or anywhere on the bar) and mute it, put
+the video in YouTube's own full screen (not F11), and move the browser window to another monitor,
+maximized or not. With the helper in several browsers, the phone picks one, or **Auto** picks the
+one playing YouTube.
+
+**On the PC**, open **Nightfall** from the Start menu. It shows whether Nightfall is running, the
+addresses to open on your phone, and the installed version with a link to check for updates. It
+lets you:
 
 - open it in this PC's browser,
 - stop it or start it again,
 - change the port, if another program needs 39847,
 - get Tailscale, if this PC doesn't have it,
-- remove it (or use **Settings › Apps**).
+- remove it (or use **Settings › Apps**). Removing deletes its settings too (the Spotify sign-in,
+  the certificate your phone trusts, screen layouts) unless you tick **Keep my settings**, handy
+  when you mean to install it again.
 
 ## Scenes
 

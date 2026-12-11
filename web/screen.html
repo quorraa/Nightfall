@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Nightfall screen</title>
+  <script>
+    // Nightfall finds each window by its title to move it onto its monitor: set it first.
+    document.title = 'Nightfall screen ' + (new URLSearchParams(location.search).get('monitor') || '0');
+  </script>
+  <link rel="stylesheet" href="screen.css">
+  <link rel="modulepreload" href="vendor/three.module.min.js">
+</head>
+<body>
+  <div id="fallback" aria-hidden="true"></div>
+  <div id="stage" aria-hidden="true"><canvas id="screen"></canvas></div>
+  <script type="module" src="screen.js"></script>
+</body>
+</html>

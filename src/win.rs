@@ -96,6 +96,7 @@ struct SYSTEMTIME {
 }
 
 #[link(name = "user32")]
+#[allow(clashing_extern_declarations)] // display.rs declares SendInput with its keyboard INPUT
 extern "system" {
     fn PostMessageW(hwnd: HWND, msg: u32, w: usize, l: isize) -> BOOL;
     fn SendInput(n: u32, inputs: *const INPUT, size: i32) -> u32;
@@ -120,6 +121,8 @@ extern "system" {
     fn GetModuleHandleW(name: *const u16) -> isize;
     fn GetLastError() -> u32;
     fn GetLocalTime(time: *mut SYSTEMTIME);
+    fn FileTimeToLocalFileTime(utc: *const u64, local: *mut u64) -> BOOL;
+    fn FileTimeToSystemTime(time: *const u64, out: *mut SYSTEMTIME) -> BOOL;
     fn GetComputerNameExW(kind: i32, buf: *mut u16, size: *mut u32) -> BOOL;
 }
 
@@ -416,6 +419,17 @@ pub fn start_display_watcher() {
 
 // --- Odds and ends -------------------------------------------------------------------
 
+#[link(name = "shell32")]
+extern "system" {
+    fn ShellExecuteW(hwnd: HWND, verb: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
+}
+
+/// Open a URL or URI (https:, spotify:) with whatever Windows has for it.
+pub fn shell_open(target: &str) {
+    const SW_SHOWNORMAL: i32 = 1;
+    unsafe { ShellExecuteW(0, wide("open").as_ptr(), wide(target).as_ptr(), null(), null(), SW_SHOWNORMAL) };
+}
+
 /// This PC's name, as Python's socket.gethostname() gives it.
 pub fn host_name() -> String {
     const COMPUTER_NAME_PHYSICAL_DNS_HOSTNAME: i32 = 5;
@@ -435,6 +449,16 @@ pub fn local_timestamp() -> String {
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02},{:03}",
         t.year, t.month, t.day, t.hour, t.minute, t.second, t.ms
     )
+}
+
+/// "2026-12-11 01:05" in local time, for a moment such as a file's last change.
+pub fn local_minute(at: std::time::SystemTime) -> Option<String> {
+    let since_unix = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let utc: u64 = (since_unix.as_secs() + 11_644_473_600) * 10_000_000 + u64::from(since_unix.subsec_nanos() / 100);
+    let mut local = 0u64;
+    let mut t = SYSTEMTIME::default();
+    let ok = unsafe { FileTimeToLocalFileTime(&utc, &mut local) != 0 && FileTimeToSystemTime(&local, &mut t) != 0 };
+    ok.then(|| format!("{:04}-{:02}-{:02} {:02}:{:02}", t.year, t.month, t.day, t.hour, t.minute))
 }
 
 /// Listen on [::]:port for IPv6 and IPv4 (IPV6_V6ONLY off), as the Python server did.

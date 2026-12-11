@@ -1,0 +1,36 @@
+/* A full-screen sleep window: black, no scrollbars, no cursor, no text. */
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  cursor: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+* { cursor: none !important; }
+
+#stage {
+  position: fixed;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 3s ease;
+}
+#stage canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Shown only when WebGL is not available: a plain, very dark night gradient. */
+#fallback {
+  position: fixed;
+  inset: 0;
+  display: none;
+  background:
+    radial-gradient(120% 80% at 50% 110%, #0b1020 0%, #05070f 45%, #000 100%);
+  opacity: 0;
+  transition: opacity 3s ease;
+}
+body.no-gl #fallback { display: block; }

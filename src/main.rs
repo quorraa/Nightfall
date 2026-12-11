@@ -12,14 +12,22 @@
 //! next to the .exe or the copy built into it). Logs go to logs\nightfall.log next to the .exe.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod audio;
 mod bedtime;
+mod browser;
 mod cert;
+mod display;
+mod ext;
 mod guard;
 mod http;
 mod json;
 mod log;
+mod net;
 mod qr;
+mod screens;
 mod setup;
+mod sound;
+mod spotify;
 mod tls;
 mod win;
 
@@ -35,6 +43,14 @@ pub struct Config {
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
+
+/// %LOCALAPPDATA%\Nightfall: what Nightfall keeps between runs (created on demand).
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("Nightfall");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
 
 pub fn cfg() -> &'static Config {
     CONFIG.get_or_init(|| Config { port: 39847, dry_run: true, host: "test".into(), web: None })
@@ -106,6 +122,9 @@ fn main() {
     match &config.web {
         Some(dir) => info!("serving the page from {}", dir.display()),
         None => info!("serving the built-in page"),
+    }
+    if !config.dry_run {
+        screens::restore_saved_brightness();
     }
     win::start_display_watcher();
     tls::start(config.host.clone());

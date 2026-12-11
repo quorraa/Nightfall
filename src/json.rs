@@ -233,9 +233,29 @@ pub fn number(x: f64) -> String {
     }
 }
 
+/// `v` written back out as JSON.
+pub fn write(v: &Value) -> String {
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Num(n) => number(*n),
+        Value::Str(s) => string(s),
+        Value::Arr(items) => format!("[{}]", items.iter().map(write).collect::<Vec<_>>().join(", ")),
+        Value::Obj(pairs) => {
+            format!("{{{}}}", pairs.iter().map(|(k, v)| format!("{}: {}", string(k), write(v))).collect::<Vec<_>>().join(", "))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writes_values_back() {
+        let text = r#"{"a": [1, true, null, "x\"y"], "b": {"c": -1.5}}"#;
+        assert_eq!(write(&parse(text).unwrap()), text);
+    }
 
     #[test]
     fn parses_bodies() {

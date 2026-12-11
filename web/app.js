@@ -1,5 +1,6 @@
 import { createScene } from './scene.js';
 import { SCENES, sceneById } from './scenes/index.js';
+import { setupControls } from './controls.js';
 
 const $ = (s) => document.querySelector(s);
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -44,6 +45,8 @@ const ui = {
   countdown: $('#countdown'), message: $('#message'), nightSub: $('#nightSub'),
 };
 
+let controls = null;       // sound, media and screens mode (controls.js), set up below
+
 const state = {
   mode: 'idle',           // idle | pending | night
   delay: 0,
@@ -78,9 +81,10 @@ setInterval(renderClock, 1000);
 const phoneLandscape = matchMedia('(orientation: landscape) and (max-height: 520px) and (min-aspect-ratio: 3/2)');
 function syncGround() {
   if (phoneLandscape.matches) return sceneDo((s) => s.setGround(0.8));
-  // The tallest of the views that share the panel, leaving out the scene sheet: it is a
-  // passing overlay, and framing the land above it would lift the horizon for good.
-  const views = ui.panel.querySelectorAll(':scope > .view:not(.view-scenes)');
+  // The tallest of the views that share the panel, plus the sound strip, leaving out the
+  // sheets: they are passing overlays, and framing the land above them would lift the horizon
+  // for good.
+  const views = ui.panel.querySelectorAll(':scope > .view:not(.view-scenes):not(.sheet), :scope > .strip:not([hidden])');
   const top = Math.min(...[...views].map((v) => v.getBoundingClientRect().top));
   const h = document.getElementById('sky').clientHeight || document.body.clientHeight || window.innerHeight;
   sceneDo((s) => s.setGround(Math.max(0.45, Math.min(0.85, top / h))));
@@ -117,16 +121,29 @@ function setMode(mode) {
   if (state.mode === mode) return;
   state.mode = mode;
   document.body.dataset.mode = mode;
-  if (mode !== 'idle') openScenes(false);
+  if (mode !== 'idle' && document.body.dataset.sheet !== 'media') openSheet(null);
   sceneDo((s) => s.setNight(mode === 'night'));
   if (mode === 'idle') sceneDo((s) => s.setLamp(1));
   if (mode === 'night') {
     sceneDo((s) => s.setLamp(0));
-    ui.nightSub.textContent = state.dryRun
-      ? `Test mode: the screens on ${state.host} stayed on.`
-      : `The screens on ${state.host} are off.`;
+    showNightText();
   }
   resetSlider(false);
+}
+
+// What bedtime did (or will do) to the screens: the server's record, else this phone's choice.
+let lastScreens = null;
+function screensNow() {
+  const mine = controls.screens();
+  if (state.pending?.mode) return { mode: state.pending.mode, scene: state.pending.scene || mine.scene };
+  if (lastScreens?.mode) return lastScreens;
+  return mine;
+}
+function showNightText() {
+  const { mode, scene } = screensNow();
+  ui.nightSub.textContent = state.dryRun
+    ? `Test mode: the screens on ${state.host} stayed as they were.`
+    : controls.words(mode, scene).night(state.host);
 }
 
 function applyStatus(s) {
@@ -134,8 +151,12 @@ function applyStatus(s) {
   state.dryRun = !!s.dry_run;
   state.skew = s.now - Date.now() / 1000;
   setOnline(true);
+  if (s.last?.mode) lastScreens = { mode: s.last.mode, scene: s.last.scene };
+  controls.apply(s);
   if (s.pending) {
     state.pending = s.pending;
+    const { mode, scene } = screensNow();
+    $('#pendingLabel').textContent = controls.words(mode, scene).pending;
     if (state.mode !== 'night') setMode('pending');
   } else {
     const wasPending = state.mode === 'pending';
@@ -171,13 +192,16 @@ async function run(path, body, after) {
 }
 
 function turnOff(delay) {
+  const { mode, scene } = controls.screens();
+  const body = { delay, mode, ...(mode === 'scene' ? { scene } : {}) };
+  lastScreens = { mode, scene };
   if (delay === 0) {
     setMode('night');
-    run('/api/dim', { delay: 0 });
+    run('/api/dim', body);
   } else {
-    run('/api/dim', { delay }, () => {
+    run('/api/dim', body, () => {
       const at = timeFmt.format(new Date(Date.now() + delay * 1000));
-      say(`Screens turn off at ${at}.`);
+      say(controls.words(mode, scene).at(at));
     });
   }
 }
@@ -212,12 +236,20 @@ function pickScene(id) {
   try { localStorage.setItem(SCENE_KEY, id); } catch { /* private mode: just this visit */ }
   sceneDo((s) => s.setScene(id));
 }
-function openScenes(open) {
-  if (open) document.body.dataset.sheet = 'scenes';
+// One sheet at a time takes the panel's place: scenes (this phone's sky), screens (what
+// bedtime does to the PC's monitors) or media.
+const sheetOpener = { scenes: '#sceneBtn', screens: '#modeBtn', media: '#strip .strip-text' };
+function openSheet(name) {
+  const was = document.body.dataset.sheet;
+  if (name) document.body.dataset.sheet = name;
   else delete document.body.dataset.sheet;
-  if (open) sceneButtons.find((b) => b.getAttribute('aria-checked') === 'true')?.focus({ preventScroll: true });
-  else if (document.activeElement?.closest('.view-scenes')) $('#sceneBtn').focus({ preventScroll: true });
+  if (name === 'scenes') sceneButtons.find((b) => b.getAttribute('aria-checked') === 'true')?.focus({ preventScroll: true });
+  else if (name) document.querySelector(`.view-${name} [aria-checked="true"], .view-${name} [aria-selected="true"]`)?.focus({ preventScroll: true });
+  else if (was && document.activeElement?.closest('.view')) $(sheetOpener[was])?.focus({ preventScroll: true });
+  if (name) controls.onSheet(name);
+  if (!name) refreshSlider();
 }
+const openScenes = (open) => openSheet(open ? 'scenes' : null);
 sceneList.addEventListener('keydown', (e) => {
   const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 0;
   if (!step) return;
@@ -227,7 +259,7 @@ sceneList.addEventListener('keydown', (e) => {
   next.focus();
   pickScene(next.dataset.scene);
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.body.dataset.sheet) openScenes(false); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.body.dataset.sheet) openSheet(null); });
 showScene(sceneId);
 if (SCENES.length < 2 || !scene) $('#sceneBtn').hidden = true;
 // Chrome on Android installs the app only over https, which needs the phone to trust this PC
@@ -243,10 +275,13 @@ const actions = {
   done: () => { setMode('idle'); say(''); },
   scenes: () => openScenes(true),
   closeScenes: () => openScenes(false),
+  closeSheet: () => openSheet(null),
 };
+controls = setupControls({ api, openSheet, refresh });
+Object.assign(actions, controls.actions);
 document.addEventListener('click', (e) => {
   const btn = e.target.closest('[data-action]');
-  if (btn) actions[btn.dataset.action]?.();
+  if (btn && !btn.disabled) actions[btn.dataset.action]?.();
 });
 
 // ---------- Countdown ----------
@@ -270,11 +305,17 @@ const choices = [...document.querySelectorAll('.when [role="radio"]')];
 function choose(btn) {
   choices.forEach((b) => b.setAttribute('aria-checked', String(b === btn)));
   state.delay = Number(btn.dataset.delay);
-  ui.sliderLabel.textContent = state.delay === 0
-    ? 'Slide to turn off the screens'
-    : `Slide to turn off in ${btn.textContent.trim()}`;
-  ui.knob.setAttribute('aria-label', state.delay === 0 ? 'Turn off the screens' : `Turn off the screens in ${btn.textContent.trim()}`);
+  refreshSlider();
 }
+function refreshSlider() {
+  const btn = choices.find((b) => b.getAttribute('aria-checked') === 'true');
+  if (!btn || !controls) return;
+  const w = controls.words();
+  const when = btn.textContent.trim();
+  ui.sliderLabel.textContent = state.delay === 0 ? w.slide : w.slideIn(when);
+  ui.knob.setAttribute('aria-label', ui.sliderLabel.textContent.replace(/^Slide to /, '').replace(/^./, (c) => c.toUpperCase()));
+}
+refreshSlider();
 choices.forEach((b, i) => {
   b.tabIndex = b.getAttribute('aria-checked') === 'true' ? 0 : -1;
   b.addEventListener('click', () => choose(b));

@@ -20,13 +20,17 @@ import { sceneById } from './scenes/index.js';
 const clamp = THREE.MathUtils.clamp;
 const SIDEREAL = (Math.PI * 2) / 86164;
 
-export async function createScene(canvas, { reducedMotion = false, sceneId } = {}) {
+// screen: options for the PC's full-screen sleep windows (screen.js); the phone never passes it.
+//   { dim (0..1 output brightness), lamp (0..1, held), budget (pixels), maxDpr, ground }
+// It starts in the lights-out state, never launches shooting stars, and keeps adapting the
+// resolution while the night runs at 30 fps.
+export async function createScene(canvas, { reducedMotion = false, sceneId, screen = null } = {}) {
   const q = new URLSearchParams(location.search);
   const seed = (+q.get('seed') || 7) >>> 0;
   const debug = q.get('debug') || '';
   const freezeAt = q.has('freeze') ? +q.get('freeze') || 0 : null;
   const low = q.get('q') === 'low';
-  const forceNight = q.get('night') === '1';
+  const forceNight = q.get('night') === '1' || !!screen;
   const msaa = q.get('msaa') === '0' || low ? 0 : 4;
 
   const gl = canvas.getContext('webgl2', {
@@ -48,6 +52,7 @@ export async function createScene(canvas, { reducedMotion = false, sceneId } = {
   const t0 = performance.now();
   const sky = createSky(shared, rnd, { starCount: low ? 11000 : 22000 });
   const post = createPost(renderer, { msaa });
+  if (screen) post.uniforms.uFade.value = clamp(screen.dim ?? 1, 0, 1);
   scene.add(sky.group);
   sky.bake(renderer);
 
@@ -95,7 +100,7 @@ export async function createScene(canvas, { reducedMotion = false, sceneId } = {
   }
 
   // ---------- Framing ----------
-  let groundFrac = 0.7, cssW = 1, cssH = 1, yawBase = 0, pitchBase = 0, layout = 'portrait';
+  let groundFrac = screen?.ground ?? 0.7, cssW = 1, cssH = 1, yawBase = 0, pitchBase = 0, layout = 'portrait';
   function frame() {
     const aspect = cssW / cssH;
     layout = aspect < 1 ? 'portrait' : cssH <= 520 && aspect >= 1.5 ? 'phone-landscape' : 'desktop';
@@ -116,11 +121,12 @@ export async function createScene(canvas, { reducedMotion = false, sceneId } = {
   // Pixels per frame. A mouse means a desktop GPU, which can afford more on big monitors; the
   // adaptive step below lowers it again if frames get slow.
   const desktop = matchMedia('(pointer: fine)').matches && !matchMedia('(pointer: coarse)').matches;
-  let budget = low ? 0.7e6 : desktop ? 2.4e6 : 1.3e6, dpr = 1, bufW = 1, bufH = 1;
+  let budget = screen?.budget ?? (low ? 0.7e6 : desktop ? 2.4e6 : 1.3e6), dpr = 1, bufW = 1, bufH = 1;
+  const maxDpr = screen?.maxDpr ?? 2;
   function resize() {
     cssW = Math.max(1, canvas.clientWidth);
     cssH = Math.max(1, canvas.clientHeight);
-    dpr = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(budget / (cssW * cssH)));
+    dpr = Math.min(window.devicePixelRatio || 1, maxDpr, Math.sqrt(budget / (cssW * cssH)));
     bufW = Math.max(1, Math.round(cssW * dpr));
     bufH = Math.max(1, Math.round(cssH * dpr));
     renderer.setPixelRatio(1);
@@ -140,6 +146,8 @@ export async function createScene(canvas, { reducedMotion = false, sceneId } = {
     nextMeteor: 18 + rnd() * 20, cued: false,
   };
   if (forceNight) Object.assign(st, { lamp: 0, lampTarget: 0, night: true, nightT: 60, adapt: 1, aurora: 0.5, fire: 0.25, tilt: 1, cued: true });
+  if (screen) st.lamp = st.lampTarget = clamp(screen.lamp ?? 0, 0, 1);
+  const meteors = !reducedMotion && !screen;
 
   const approach = (cur, target, rate, dt) => cur + (target - cur) * (1 - Math.exp(-rate * dt));
 
@@ -167,7 +175,7 @@ export async function createScene(canvas, { reducedMotion = false, sceneId } = {
     // The sky wheels at 1.5x sidereal speed (capped at three hours of turn).
     sky.setRotation(Math.min(t, 10800) * SIDEREAL * 1.5, yawBase);
 
-    if (!reducedMotion) {
+    if (meteors) {
       if (st.night && !st.cued && st.nightT > 6) {
         st.cued = true;
         sky.launch(camera, rnd, { bright: 1.4 });
@@ -242,7 +250,16 @@ export async function createScene(canvas, { reducedMotion = false, sceneId } = {
     // Once the lights are out the scene runs at 30 fps: it barely moves and the phone stays cool.
     if (st.night && st.adapt > 0.5 && now - lastDraw < 31) return;
     const fdt = lastDraw ? Math.min(0.1, (now - lastDraw) / 1000) : dt;
-    if (lastDraw && !st.night) {
+    if (lastDraw && screen) {
+      // Full-screen sleep windows run at 30 fps all night; if even that slips (several 4K
+      // monitors on a modest GPU), shed pixels instead.
+      ema += (now - lastDraw - ema) * 0.05;
+      slow = ema > 45 ? slow + fdt : 0;
+      if (slow > 4 && budget > 0.5e6) {
+        budget *= 0.8; slow = 0; ema = 33.3; stats.downgrades++;
+        resize();
+      }
+    } else if (lastDraw && !st.night) {
       ema += (now - lastDraw - ema) * 0.05;
       slow = ema > 22 ? slow + fdt : 0;
       if (slow > 2.5 && budget > 0.5e6) {
@@ -278,7 +295,8 @@ export async function createScene(canvas, { reducedMotion = false, sceneId } = {
     canvas.style.transition = 'none';
     canvas.style.opacity = '1';
   }
-  function start() { if (!raf && !manual) { last = performance.now(); lastDraw = 0; raf = requestAnimationFrame(tick); } }
+  let halted = false;
+  function start() { if (!raf && !manual && !halted) { last = performance.now(); lastDraw = 0; raf = requestAnimationFrame(tick); } }
   function stop() { cancelAnimationFrame(raf); raf = 0; }
   document.addEventListener('visibilitychange', () => (document.hidden ? stop() : start()));
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); stop(); });
@@ -286,6 +304,9 @@ export async function createScene(canvas, { reducedMotion = false, sceneId } = {
   start();
 
   const api = {
+    // Stop drawing for good (a sleep window fading out); resume() undoes it.
+    halt() { halted = true; stop(); },
+    resume() { halted = false; start(); },
     setGround(f) { groundFrac = clamp(f, 0.3, 0.95); frame(); },
     setLamp(v) { st.lampTarget = clamp(v, 0, 1); },
     setNight(on) {

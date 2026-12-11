@@ -76,7 +76,7 @@ fn hash(alg: usize, data: &[u8], out: &mut [u8]) -> io::Result<()> {
     )
 }
 
-fn sha256(data: &[u8]) -> io::Result<[u8; 32]> {
+pub fn sha256(data: &[u8]) -> io::Result<[u8; 32]> {
     let mut out = [0u8; 32];
     hash(BCRYPT_SHA256_ALG_HANDLE, data, &mut out)?;
     Ok(out)
@@ -88,7 +88,7 @@ fn sha1(data: &[u8]) -> io::Result<[u8; 20]> {
     Ok(out)
 }
 
-fn random<const N: usize>() -> io::Result<[u8; N]> {
+pub fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut out = [0u8; N];
     check(unsafe { BCryptGenRandom(0, out.as_mut_ptr(), N as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }, "BCryptGenRandom")?;
     Ok(out)

@@ -328,7 +328,15 @@ fn task_dialog() -> Option<TaskDialogIndirectFn> {
 
 /// Show a dialog; returns the id of the button pressed.
 fn show(d: &Dialog) -> i32 {
+    show_with_check(d, None).0
+}
+
+/// Show a dialog with a checkbox under the buttons (`check`: its label and whether it starts
+/// ticked); returns the id of the button pressed and whether the box was ticked.
+fn show_with_check(d: &Dialog, check: Option<(&str, bool)>) -> (i32, bool) {
     let title = wide("Nightfall");
+    let check_label = check.map(|(label, _)| wide(label));
+    let check_flag = if check.is_some_and(|(_, on)| on) { 0x100 } else { 0 }; // TDF_VERIFICATION_FLAG_CHECKED
     let instruction = wide(d.instruction);
     let content = wide(d.content);
     let footer = d.footer.map(wide);
@@ -346,7 +354,7 @@ fn show(d: &Dialog) -> i32 {
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
         hwndParent: 0,
         hInstance: instance,
-        dwFlags: 0x01 | 0x08 | if command_links { 0x10 } else { 0 }, // hyperlinks, Esc closes, command links
+        dwFlags: 0x01 | 0x08 | check_flag | if command_links { 0x10 } else { 0 }, // hyperlinks, Esc closes, command links
         dwCommonButtons: d.common,
         pszWindowTitle: title.as_ptr(),
         pszMainIcon: icon,
@@ -358,7 +366,7 @@ fn show(d: &Dialog) -> i32 {
         cRadioButtons: 0,
         pRadioButtons: null(),
         nDefaultRadioButton: 0,
-        pszVerificationText: null(),
+        pszVerificationText: check_label.as_ref().map_or(null(), |l| l.as_ptr()),
         pszExpandedInformation: null(),
         pszExpandedControlText: null(),
         pszCollapsedControlText: null(),
@@ -369,18 +377,21 @@ fn show(d: &Dialog) -> i32 {
         cxWidth: 0,
     };
     let mut pressed = IDCANCEL;
+    let mut checked: BOOL = 0;
     if let Some(f) = task_dialog() {
-        if unsafe { f(&config, &mut pressed, null_mut(), null_mut()) } == 0 {
-            return pressed;
+        if unsafe { f(&config, &mut pressed, null_mut(), &mut checked) } == 0 {
+            return (pressed, checked != 0);
         }
     }
-    // No task dialogs (shouldn't happen on Windows 10/11): a plain message box.
+    // No task dialogs (shouldn't happen on Windows 10/11): a plain message box, and the
+    // checkbox keeps its starting state.
     let text = format!("{}\n\n{}", d.instruction, strip_links(d.content));
     let (kind, ok) = if d.buttons.is_empty() { (0x40, IDCLOSE) } else { (0x41, d.buttons[0].0) }; // MB_OK / MB_OKCANCEL, info icon
-    match unsafe { MessageBoxW(0, wide(&text).as_ptr(), title.as_ptr(), kind) } {
+    let pressed = match unsafe { MessageBoxW(0, wide(&text).as_ptr(), title.as_ptr(), kind) } {
         1 => ok,
         _ => IDCANCEL,
-    }
+    };
+    (pressed, check.is_some_and(|(_, on)| on))
 }
 
 fn strip_links(s: &str) -> String {
@@ -654,6 +665,22 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 fn this_exe() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("nightfall.exe"))
+}
+
+/// Are these two copies of nightfall.exe the same build, byte for byte?
+fn same_build(a: &Path, b: &Path) -> bool {
+    let size = |p: &Path| fs::metadata(p).map(|m| m.len()).ok();
+    size(a).is_some() && size(a) == size(b) && matches!((fs::read(a), fs::read(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+/// "2.3.0, built 2026-12-11 01:05": a copy's version and when it was built (copying it into
+/// Program Files keeps the file's time).
+fn build_text(version: &str, exe: &Path) -> String {
+    let built = fs::metadata(exe).and_then(|m| m.modified()).ok().and_then(crate::win::local_minute);
+    match built {
+        Some(t) => format!("{version}, built {t}"),
+        None => version.to_string(),
+    }
 }
 
 /// Is Nightfall answering on this port (and not some other program)?
@@ -937,8 +964,17 @@ fn install_ui(port: Option<u16>) -> i32 {
         Some(i) if i.version == VERSION => format!("Reinstall Nightfall {VERSION}?"),
         Some(i) => format!("Update Nightfall from {} to {VERSION}?", i.version),
     };
+    let updates = format!("<a href=\"{RELEASES}\">Check for updates</a>");
+    let versions = match &before {
+        None => format!("This copy: {}  ·  {updates}\n\n", build_text(VERSION, &this_exe())),
+        Some(i) => format!(
+            "Installed now: {}\nThis copy: {}  ·  {updates}\n\n",
+            build_text(&i.version, &i.exe()),
+            build_text(VERSION, &this_exe())
+        ),
+    };
     let content = format!(
-        "Nightfall lets your phone turn this PC's screens off, over your home network or Tailscale.\n\n\
+        "{versions}Nightfall lets your phone turn this PC's screens off, over your home network or Tailscale.\n\n\
          Installing it will:\n\
          • put Nightfall in {}\n\
          • start it in the background each time you sign in\n\
@@ -1102,10 +1138,13 @@ fn manage(mut port: u16, mut just_installed: bool) -> i32 {
         };
         let port_button = format!("Change the port\nIt's {port} now");
         let buttons = manage_buttons(running, &ts, &port_button);
+        let version = installed().map(|i| {
+            format!("Version {}  ·  <a href=\"{RELEASES}\">Check for updates</a>", build_text(&i.version, &i.exe()))
+        });
         let choice = show(&Dialog {
             instruction,
             content: &content,
-            footer: None,
+            footer: version.as_deref(),
             icon: Icon::App,
             buttons: &buttons,
             shield: &[CHANGE_PORT, REMOVE],
@@ -1192,20 +1231,28 @@ fn uninstall_ui() -> i32 {
         });
         return 0;
     }
-    let choice = show(&Dialog {
-        instruction: "Remove Nightfall?",
-        content: "Your phone won't be able to turn this PC's screens off any more. This removes the \
-                  program, its sign-in task and its firewall rule.",
-        footer: None,
-        icon: Icon::App,
-        buttons: &[(100, "Remove")],
-        shield: &[100],
-        common: TDCBF_CANCEL_BUTTON,
-    });
+    let (choice, keep) = show_with_check(
+        &Dialog {
+            instruction: "Remove Nightfall?",
+            content: "Your phone won't be able to turn this PC's screens off any more. This removes the \
+                      program, its sign-in task and its firewall rule, and its settings unless you keep \
+                      them: the Spotify sign-in, the certificate your phone trusts, and screen layouts.",
+            footer: None,
+            icon: Icon::App,
+            buttons: &[(100, "Remove")],
+            shield: &[100],
+            common: TDCBF_CANCEL_BUTTON,
+        },
+        Some(("Keep my settings, to install Nightfall again", false)),
+    );
     if choice != 100 {
         return 0;
     }
-    match elevated(&["--do-uninstall".to_string()], do_uninstall) {
+    let mut args = vec!["--do-uninstall".to_string()];
+    if keep {
+        args.push(KEEP_SETTINGS.to_string());
+    }
+    match elevated(&args, || do_uninstall(keep)) {
         0 => {}
         ERROR_CANCELLED => return 0,
         code => return code,
@@ -1222,24 +1269,34 @@ fn uninstall_ui() -> i32 {
     0
 }
 
-fn do_uninstall() -> i32 {
-    match uninstall() {
+/// Where new versions are published.
+const RELEASES: &str = "https://github.com/quorraa/Nightfall/releases";
+
+/// `--do-uninstall` with this after it leaves the settings in place.
+const KEEP_SETTINGS: &str = "--keep-settings";
+
+fn do_uninstall(keep_settings: bool) -> i32 {
+    match uninstall(keep_settings) {
         Ok(()) => 0,
         Err(e) => error_dialog("Nightfall couldn't be removed", &e),
     }
 }
 
-fn uninstall() -> io::Result<()> {
+/// Remove Nightfall. Its settings (%LOCALAPPDATA%\Nightfall: the Spotify sign-in, the https
+/// certificate, screen layouts, logs) and the certificate keys go too, unless `keep_settings`.
+fn uninstall(keep_settings: bool) -> io::Result<()> {
     let Some(i) = installed() else { return Ok(()) };
     let _ = tool("schtasks.exe", &format!("/End /TN \"{TASK}\""));
     let _ = tool("schtasks.exe", &format!("/Delete /TN \"{TASK}\" /F"));
     let _ = tool("netsh.exe", &format!("advfirewall firewall delete rule name=\"{}\"", firewall_rule(i.port)));
     let _ = fs::remove_file(shortcut_path());
     reg_delete(HKEY_LOCAL_MACHINE, APP_KEY);
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let _ = fs::remove_dir_all(PathBuf::from(local).join("Nightfall"));
+    if !keep_settings {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let _ = fs::remove_dir_all(PathBuf::from(local).join("Nightfall"));
+        }
+        crate::cert::delete_keys(); // the https certificate authority's and server's keys
     }
-    crate::cert::delete_keys(); // the https certificate authority's and server's keys
     // The program can't delete itself while it (or the window that asked) is running, so a
     // hidden helper keeps trying for a few minutes, and Windows finishes the job at the next
     // restart if it still has to. Only ever touch our own folder and file.
@@ -1275,11 +1332,15 @@ pub fn main(args: &[String]) -> i32 {
             let port = arg(1).and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_PORT);
             do_install(port, arg(2).unwrap_or(""))
         }
-        Some("--do-uninstall") => do_uninstall(),
+        Some("--do-uninstall") => do_uninstall(arg(1) == Some(KEEP_SETTINGS)),
         Some("--uninstall") => uninstall_ui(),
         Some("--install") => install_ui(arg(1).and_then(|p| p.parse().ok())),
         _ => match installed() {
-            Some(i) if same_file(&this_exe(), &i.exe()) || i.version == VERSION => manage(i.port, false),
+            // The installed copy, or the same build elsewhere: manage it. A different build,
+            // even of the same version: offer to put it in place.
+            Some(i) if same_file(&this_exe(), &i.exe()) || (i.version == VERSION && same_build(&this_exe(), &i.exe())) => {
+                manage(i.port, false)
+            }
             _ => install_ui(None),
         },
     }
@@ -1288,6 +1349,22 @@ pub fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builds_are_compared_byte_for_byte() {
+        let dir = std::env::temp_dir().join(format!("nightfall-build-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (a, b, c) = (dir.join("a.exe"), dir.join("b.exe"), dir.join("c.exe"));
+        fs::write(&a, b"MZ build one").unwrap();
+        fs::write(&b, b"MZ build one").unwrap();
+        fs::write(&c, b"MZ build two").unwrap();
+        assert!(same_build(&a, &b));
+        assert!(!same_build(&a, &c));
+        assert!(!same_build(&a, &dir.join("missing.exe")));
+        assert!(build_text("2.3.0", &a).starts_with("2.3.0, built 20"));
+        assert_eq!(build_text("2.3.0", &dir.join("missing.exe")), "2.3.0");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn dialog_structs_match_windows() {

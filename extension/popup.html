@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Nightfall helper</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/icon32.png" width="20" height="20" alt="">
+    <h1>Nightfall helper</h1>
+  </header>
+
+  <section class="status">
+    <div class="row"><span id="dot" class="dot"></span><span id="conn">Checking…</span></div>
+    <div id="err" class="muted small" hidden></div>
+    <div class="muted small">This browser: <span id="browser">…</span></div>
+  </section>
+
+  <section id="access" class="access" hidden>
+    <p>Nightfall needs access to 127.0.0.1 and YouTube in this browser.</p>
+    <button id="allow" type="button" class="primary">Allow access</button>
+  </section>
+
+  <section>
+    <h2>Playing here</h2>
+    <ul id="media" class="media"></ul>
+    <p id="nothing" class="muted small" hidden>Nothing is playing.</p>
+  </section>
+
+  <section>
+    <form id="portForm" class="port">
+      <label for="port">Nightfall port</label>
+      <input id="port" type="number" min="1" max="65535" inputmode="numeric" required>
+      <button type="submit">Save</button>
+    </form>
+    <div id="saved" class="muted small" hidden>Saved.</div>
+  </section>
+
+  <script src="popup.js"></script>
+</body>
+</html>

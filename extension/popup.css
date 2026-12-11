@@ -1,0 +1,70 @@
+:root {
+  color-scheme: dark;
+  --bg: #05060f;
+  --text: #dfe4ff;
+  --pearl: #ece6d4;
+  --muted: #8a90b4;
+  --line: #1c2040;
+  --panel: #0c0e22;
+  --ok: #7fd6a4;
+  --bad: #e78a8a;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  width: 320px;
+  padding: 12px 14px 14px;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+h1 { margin: 0; font-size: 15px; font-weight: 600; color: var(--pearl); letter-spacing: 0.01em; }
+h2 { margin: 0 0 6px; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+
+section { padding: 10px 0; border-top: 1px solid var(--line); }
+section:first-of-type { border-top: 0; padding-top: 0; }
+
+.row { display: flex; align-items: center; gap: 8px; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; margin-top: 3px; }
+
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.dot.ok { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+.dot.bad { background: var(--bad); }
+
+.access p { margin: 0 0 8px; }
+
+button {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid #2a2f5c;
+  border-radius: 6px;
+  padding: 5px 12px;
+  cursor: pointer;
+}
+button:hover { border-color: var(--pearl); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--pearl); outline-offset: 1px; }
+button.primary { background: var(--pearl); color: #1a1d3d; border-color: var(--pearl); font-weight: 600; }
+
+.media { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.media li {
+  display: flex; align-items: center; gap: 8px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px;
+}
+.media .info { flex: 1; min-width: 0; }
+.media .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.media .sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.media button { padding: 4px; width: 30px; height: 30px; display: grid; place-items: center; flex: none; }
+.media button svg { width: 14px; height: 14px; fill: var(--pearl); }
+
+.port { display: flex; align-items: center; gap: 8px; }
+.port label { color: var(--muted); flex: 1; }
+.port input {
+  width: 84px; font: inherit; color: var(--text); background: var(--panel);
+  border: 1px solid #2a2f5c; border-radius: 6px; padding: 4px 6px;
+}

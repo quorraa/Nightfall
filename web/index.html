@@ -34,6 +34,20 @@
   </main>
 
   <section class="panel" id="panel">
+    <div class="strip" id="strip" hidden>
+      <button class="strip-btn" id="stripPlay" data-action="soundToggle" aria-label="Play or pause">
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="i-play"><path d="M8 5.5v13l10.5-6.5z"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="i-pause"><path d="M7 5h3.6v14H7zM13.4 5H17v14h-3.6z"/></svg>
+      </button>
+      <button class="strip-text" data-action="media" aria-haspopup="dialog">
+        <span class="strip-title" id="stripTitle">Nothing playing</span>
+        <span class="strip-sub" id="stripSub">Sound</span>
+      </button>
+      <button class="strip-btn" id="stripNext" data-action="soundNext" aria-label="Next">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 5.5v13l9-6.5zM16.5 5.5h2.5v13h-2.5z"/></svg>
+      </button>
+    </div>
+
     <div class="view view-idle">
       <div class="when" role="radiogroup" aria-label="When the screens go dark">
         <button role="radio" aria-checked="true" data-delay="0">Now</button>
@@ -56,6 +70,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.5 1.5M17.2 17.2l1.5 1.5M5.3 18.7l1.5-1.5M17.2 6.8l1.5-1.5"/></svg>
           Wake screens
         </button>
+        <button class="text-btn" data-action="screens" aria-haspopup="dialog" id="modeBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/></svg>
+          <span id="modeName">Turn off</span>
+        </button>
         <button class="text-btn" data-action="scenes" aria-haspopup="dialog" id="sceneBtn">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 19.5 9 10l4.2 6.1L15.8 13l5.7 6.5z"/><circle cx="17" cy="6.5" r="1.8"/></svg>
           <span id="sceneName">Lake</span>
@@ -64,7 +82,7 @@
       <p class="message" id="message" role="status"></p>
     </div>
 
-    <div class="view view-scenes" role="dialog" aria-labelledby="scenesTitle">
+    <div class="view view-scenes sheet" role="dialog" aria-labelledby="scenesTitle">
       <p class="sheet-title" id="scenesTitle">Scene</p>
       <div class="scene-list" id="sceneList" role="radiogroup" aria-labelledby="scenesTitle"></div>
       <div class="row">
@@ -73,8 +91,118 @@
       </div>
     </div>
 
+    <div class="view view-screens sheet" role="dialog" aria-labelledby="screensTitle">
+      <p class="sheet-title" id="screensTitle">At bedtime, the screens…</p>
+      <div class="scene-list" id="modeList" role="radiogroup" aria-labelledby="screensTitle">
+        <button role="radio" data-mode="off"><span class="name">Turn off</span><span class="desc">Dark until a key or the mouse wakes them</span>
+          <svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
+        <button role="radio" data-mode="dim"><span class="name">Dim</span><span class="desc">Lowest brightness, put back when you’re back</span>
+          <svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
+        <button role="radio" data-mode="scene"><span class="name">Show a scene</span><span class="desc" id="sceneModeDesc">A slow night scene on every screen</span>
+          <svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
+      </div>
+      <div class="chips" id="screenSceneList" role="radiogroup" aria-label="Scene for the screens" hidden></div>
+      <div class="row">
+        <button class="btn ghost" data-action="closeSheet">Done</button>
+      </div>
+    </div>
+
+    <div class="view view-media sheet" role="dialog" aria-label="Sound and media">
+      <div class="tabs" role="tablist">
+        <button role="tab" data-tab="playing" aria-selected="true">Playing</button>
+        <button role="tab" data-tab="spotify" aria-selected="false">Spotify</button>
+        <button role="tab" data-tab="youtube" aria-selected="false">YouTube</button>
+      </div>
+
+      <div class="tab-body" data-body="playing">
+        <p class="np-title" id="npTitle">Nothing playing</p>
+        <p class="np-sub" id="npSub"></p>
+        <div class="transport">
+          <button class="round" data-action="soundPrev" id="npPrev" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M18.5 5.5v13l-9-6.5zM7.5 5.5H5v13h2.5z"/></svg></button>
+          <button class="round big" data-action="soundToggle" id="npPlay" aria-label="Play or pause">
+            <svg viewBox="0 0 24 24" class="i-play"><path d="M8 5.5v13l10.5-6.5z"/></svg>
+            <svg viewBox="0 0 24 24" class="i-pause"><path d="M7 5h3.6v14H7zM13.4 5H17v14h-3.6z"/></svg>
+          </button>
+          <button class="round" data-action="soundNext" id="npNext" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M5.5 5.5v13l9-6.5zM16.5 5.5h2.5v13h-2.5z"/></svg></button>
+        </div>
+        <div class="volume">
+          <button class="round small" data-action="soundMute" id="muteBtn" aria-label="Mute">
+            <svg viewBox="0 0 24 24" class="i-on"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path class="wave" d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+            <svg viewBox="0 0 24 24" class="i-off"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path class="wave" d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
+          </button>
+          <input type="range" id="volume" min="0" max="100" step="1" value="50" aria-label="Volume">
+          <span class="vol-num" id="volNum">50</span>
+        </div>
+        <div class="fade">
+          <div class="fade-head">
+            <span>Sound off</span>
+            <button class="switch" role="switch" id="withScreens" aria-checked="true" data-action="toggleWithScreens">
+              <span>With the screens</span><i></i>
+            </button>
+          </div>
+          <div class="chips" id="fadeChoices" role="radiogroup" aria-label="Sound off after" hidden>
+            <button role="radio" data-fade="0">Off</button>
+            <button role="radio" data-fade="900">15 min</button>
+            <button role="radio" data-fade="1800">30 min</button>
+            <button role="radio" data-fade="2700">45 min</button>
+            <button role="radio" data-fade="3600">1 hr</button>
+            <button role="radio" data-fade="5400">1.5 hr</button>
+          </div>
+          <p class="hint" id="fadeHint"></p>
+        </div>
+        <div class="browser-media" id="browserMedia"></div>
+      </div>
+
+      <div class="tab-body" data-body="spotify" hidden>
+        <div id="spotifySetup" hidden>
+          <p class="hint">Connect your Spotify once to search and play from here.</p>
+          <ol class="steps">
+            <li>On <b>developer.spotify.com/dashboard</b>, create an app (any name). Tick <b>Web API</b>.</li>
+            <li>Add this Redirect URI: <code id="redirectUri">http://127.0.0.1:39847/spotify/callback</code></li>
+            <li>Paste its <b>Client ID</b> here:</li>
+          </ol>
+          <div class="search-row">
+            <input id="clientId" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Client ID">
+            <button class="btn pearl slim" data-action="spotifySaveClient">Save</button>
+          </div>
+        </div>
+        <div id="spotifySignin" hidden>
+          <p class="hint">Last step: approve Nightfall in Spotify. The sign-in page opens in the browser on your PC.</p>
+          <div class="row"><button class="btn pearl" data-action="spotifySignin">Open sign-in on the PC</button></div>
+          <p class="hint small"><button class="link" data-action="spotifyReset">Use a different Client ID</button></p>
+        </div>
+        <div id="spotifySearch" hidden>
+          <form class="search-row" id="spotifyForm">
+            <input id="spotifyQ" type="search" enterkeyhint="search" autocomplete="off" placeholder="Songs, playlists, artists">
+          </form>
+          <div class="results" id="spotifyResults"></div>
+          <p class="hint small"><button class="link" data-action="spotifyDisconnect">Disconnect Spotify</button></p>
+        </div>
+      </div>
+
+      <div class="tab-body" data-body="youtube" hidden>
+        <div class="chips" id="browserPick" role="radiogroup" aria-label="Browser" hidden></div>
+        <div id="ytMissing" hidden>
+          <p class="hint">Search YouTube from here with the Nightfall helper in your browser on the PC.</p>
+          <ol class="steps">
+            <li>Open <b>chrome://extensions</b> (or edge://extensions) on the PC and turn on <b>Developer mode</b>.</li>
+            <li>Unzip <b>nightfall-extension.zip</b> from Nightfall's latest release on GitHub.</li>
+            <li><b>Load unpacked</b> and pick the <b>extension</b> folder inside it.</li>
+          </ol>
+        </div>
+        <form class="search-row" id="ytForm">
+          <input id="ytQ" type="search" enterkeyhint="search" autocomplete="off" placeholder="Search YouTube">
+        </form>
+        <div class="results" id="ytResults"></div>
+      </div>
+
+      <div class="row sheet-foot">
+        <button class="btn ghost" data-action="closeSheet">Done</button>
+      </div>
+    </div>
+
     <div class="view view-pending">
-      <p class="pending-label">Screens turn off in</p>
+      <p class="pending-label" id="pendingLabel">Screens turn off in</p>
       <p class="countdown" id="countdown">--:--</p>
       <div class="row">
         <button class="btn ghost" data-action="cancel">Cancel</button>

@@ -1,9 +1,14 @@
 //! The phone's page and its small JSON API, for this LAN and Tailscale only.
 //!
-//!   GET  /api/status                 {host, now, pending, last, dry_run}
-//!   POST /api/dim     {"delay": s}   screens off now, or in s seconds (0 to 6 h)
+//!   GET  /api/status                 {host, now, pending, last, dry_run, sound}
+//!   POST /api/dim     {"delay": s}   screens off now, or in s seconds (0 to 6 h); the sound
+//!                                    fades with them if the toggle is on ("sound": false skips)
 //!   POST /api/cancel                 drop the pending timer
 //!   POST /api/wake                   screens back on
+//!   POST /api/sound   {"action": play|pause|toggle|next|previous|mute|unmute} or {"volume": 0-100}
+//!   POST /api/fade    {"delay": s}   fade the sound out on its own countdown
+//!                     {"with_screens": bool}   the toggle: fade with the screens or not
+//!   POST /api/fade/cancel            drop the sound countdown
 //!   GET  /nightfall.crt              the certificate authority phones install for https
 //!
 //! Everything else is the page: web/ next to the .exe when it is there, otherwise the copy
@@ -15,8 +20,11 @@ use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::bedtime::BEDTIME;
+use crate::audio::Media;
+use crate::bedtime::{Mode, BEDTIME};
+use crate::{browser, ext, screens, spotify};
 use crate::json::{self, Value};
+use crate::sound::{self, Cmd};
 use crate::tls;
 
 mod assets {
@@ -25,6 +33,7 @@ mod assets {
 
 pub const MAX_DELAY: f64 = 6.0 * 60.0 * 60.0;
 const MAX_BODY: u64 = 4096;
+const MAX_EXT_BODY: u64 = 256 * 1024;
 const MAX_HEADER_LINE: u64 = 8192;
 const MAX_HEADERS: usize = 100;
 const IDLE: Duration = Duration::from_secs(15);
@@ -229,7 +238,7 @@ fn connection(stream: TcpStream) {
             let _ = send(reader.get_mut(), req.path(), resp, req.method == "HEAD");
             return finish(reader.into_inner());
         }
-        let mut resp = handle(&req, &mut reader);
+        let mut resp = handle(&req, &mut reader, peer.ip());
         if req.wants_close() {
             resp.close = true;
         }
@@ -303,28 +312,35 @@ fn read_request(reader: &mut BufReader<Conn>) -> Result<Option<Request>, u16> {
     Ok(Some(Request { method: method.into(), target: target.into(), http11, headers }))
 }
 
-fn handle(req: &Request, reader: &mut BufReader<Conn>) -> Response {
+fn handle(req: &Request, reader: &mut BufReader<Conn>, peer: IpAddr) -> Response {
+    // A page that rebinds its own name to this PC (DNS rebinding) passes the Origin check, as
+    // Origin and Host then agree; it can't make its Host header one of this PC's names.
+    if let Some(host) = req.header("host") {
+        if !our_host(host, &crate::cfg().host) {
+            return Response::page_error(421, "This address doesn't belong to Nightfall.").closing();
+        }
+    }
     match req.method.as_str() {
         "GET" | "HEAD" => {
             // A body on a GET is allowed but meaningless; skip it to keep the connection usable.
             let len = req.header("content-length").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
             let skipped = io::copy(&mut reader.by_ref().take(len.min(64 * 1024)), &mut io::sink()).unwrap_or(0);
-            let resp = get(req);
+            let resp = get(req, peer);
             if req.header("transfer-encoding").is_some() || skipped < len {
                 resp.closing()
             } else {
                 resp
             }
         }
-        "POST" => post(req, reader),
+        "POST" => post(req, reader, peer),
         m => Response::page_error(501, &format!("Unsupported method ({m:?})")).closing(),
     }
 }
 
-fn get(req: &Request) -> Response {
+fn get(req: &Request, peer: IpAddr) -> Response {
     let path = req.path();
     if path == "/api/status" {
-        return Response::json(200, BEDTIME.status());
+        return Response::json(200, status());
     }
     if req.target.starts_with("/api/") {
         return Response::error(404, "Unknown endpoint.");
@@ -341,6 +357,17 @@ fn get(req: &Request) -> Response {
             None => Response::page_error(404, "https isn't ready on this PC; see the log."),
         };
     }
+    if path == "/spotify/callback" {
+        // Spotify sends the PC's own browser here (127.0.0.1), never another device.
+        if !peer.to_canonical().is_loopback() {
+            return Response::page_error(403, "Only for this PC.");
+        }
+        let query = req.target.split_once('?').map_or("", |(_, q)| q);
+        return match spotify::callback(query) {
+            Ok(()) => Response::page_error(200, "Spotify is connected to Nightfall. You can close this tab and search from your phone."),
+            Err(e) => Response::page_error(400, &e),
+        };
+    }
     if path == "/setup" {
         let mut resp = Response::page_error(301, "Moved Permanently.");
         resp.headers.push(("Location", "/setup.html".into()));
@@ -352,17 +379,31 @@ fn get(req: &Request) -> Response {
 /// Where phones download the certificate authority that makes https work.
 pub const CA_PATH: &str = "/nightfall.crt";
 
-fn post(req: &Request, reader: &mut BufReader<Conn>) -> Response {
+fn post(req: &Request, reader: &mut BufReader<Conn>, peer: IpAddr) -> Response {
     // A JSON content type forces a CORS preflight, which we never answer, so other
     // websites open in a browser on the LAN can't fire these endpoints.
     if !req.header("content-type").unwrap_or("").starts_with("application/json") {
         return Response::error(415, "Send JSON.").closing();
     }
-    if let Some(origin) = req.header("origin").filter(|o| !o.is_empty()) {
+    // The browser helper extensions talk to Nightfall on this PC only, from their own origin.
+    let ext_route = req.path().starts_with("/api/ext/");
+    let local = peer.to_canonical().is_loopback();
+    if ext_route && !local {
+        return Response::error(403, "Only for this PC.").closing();
+    }
+    let origin = req.header("origin").filter(|o| !o.is_empty());
+    if ext_route {
+        // Only the helper extension itself, never a page (not even one served from here). Pages
+        // always send an Origin with a POST; an extension sends its own, or (Firefox) none.
+        if origin.is_some_and(|o| !o.starts_with("chrome-extension://") && !o.starts_with("moz-extension://")) {
+            return Response::error(403, "Only for the Nightfall helper extension.").closing();
+        }
+    } else if let Some(origin) = origin {
         if Some(netloc(origin)) != req.header("host") {
             return Response::error(403, "Cross-origin request refused.").closing();
         }
     }
+    let max_body = if ext_route { MAX_EXT_BODY } else { MAX_BODY };
     if req.header("transfer-encoding").is_some() {
         return Response::error(411, "Send a Content-Length.").closing();
     }
@@ -372,11 +413,11 @@ fn post(req: &Request, reader: &mut BufReader<Conn>) -> Response {
         Some(Err(_)) => return Response::error(400, "Body is not valid JSON.").closing(),
     };
     let mut body = Vec::new();
-    let want = len.min(MAX_BODY);
+    let want = len.min(max_body);
     if reader.by_ref().take(want).read_to_end(&mut body).is_err() || (body.len() as u64) < want {
         return Response::error(400, "Body is not valid JSON.").closing();
     }
-    let more_left = len > MAX_BODY;
+    let more_left = len > max_body;
     let data = if body.is_empty() {
         Some(Value::Obj(vec![]))
     } else {
@@ -386,7 +427,7 @@ fn post(req: &Request, reader: &mut BufReader<Conn>) -> Response {
         let resp = Response::error(400, "Body is not valid JSON.");
         return if more_left { resp.closing() } else { resp };
     };
-    let resp = action(req.path(), &data);
+    let resp = extra(req.path(), &data).unwrap_or_else(|| action(req.path(), &data));
     if more_left {
         resp.closing()
     } else {
@@ -397,21 +438,49 @@ fn post(req: &Request, reader: &mut BufReader<Conn>) -> Response {
 fn action(route: &str, data: &Value) -> Response {
     let result = match route {
         "/api/dim" => {
-            let delay = match data.get("delay") {
-                None => Some(0.0),
-                Some(Value::Num(n)) => Some(*n),
-                Some(Value::Bool(b)) => Some(*b as u8 as f64),
-                Some(Value::Str(s)) => s.trim().parse::<f64>().ok(),
-                Some(_) => None,
+            let Some(d) = parse_delay(data) else {
+                return Response::error(400, &format!("Delay must be 0 to {MAX_DELAY} seconds."));
+            };
+            let Some(mode) = parse_mode(data) else {
+                return Response::error(400, "Mode is off, dim, or scene with a scene id.");
+            };
+            let result = BEDTIME.dim(d, mode);
+            // The sound fades with the screens when the toggle says so, unless the page opts out.
+            if result.is_ok() && data.get("sound") != Some(&Value::Bool(false)) {
+                sound::call(Cmd::ScreensAt(crate::bedtime::now() + d));
             }
-            .filter(|_| matches!(data, Value::Obj(_)));
-            match delay {
-                Some(d) if (0.0..=MAX_DELAY).contains(&d) => BEDTIME.dim(d),
-                _ => return Response::error(400, &format!("Delay must be 0 to {MAX_DELAY} seconds.")),
-            }
+            result
         }
         "/api/cancel" => {
             BEDTIME.cancel();
+            sound::call(Cmd::ScreensCancelled);
+            Ok(())
+        }
+        "/api/screens/stop" => {
+            BEDTIME.scene_ended();
+            Ok(())
+        }
+        "/api/sound" => match parse_sound(data) {
+            Some(cmd) => {
+                sound::call(cmd);
+                Ok(())
+            }
+            None => return Response::error(400, "Send an action (play, pause, toggle, next, previous, mute, unmute) or a volume from 0 to 100."),
+        },
+        "/api/fade" => {
+            if let Some(v) = data.get("with_screens") {
+                let Value::Bool(on) = v else { return Response::error(400, "with_screens is true or false.") };
+                sound::call(Cmd::WithScreens(*on, BEDTIME.pending_at()));
+            } else {
+                let Some(d) = parse_delay(data) else {
+                    return Response::error(400, &format!("Delay must be 0 to {MAX_DELAY} seconds."));
+                };
+                sound::call(Cmd::FadeIn(d));
+            }
+            Ok(())
+        }
+        "/api/fade/cancel" => {
+            sound::call(Cmd::FadeCancel);
             Ok(())
         }
         "/api/wake" => {
@@ -421,7 +490,7 @@ fn action(route: &str, data: &Value) -> Response {
         _ => return Response::error(404, "Unknown endpoint."),
     };
     match result {
-        Ok(()) => Response::json(200, BEDTIME.status()),
+        Ok(()) => Response::json(200, status()),
         Err(e) => {
             crate::error!("action failed: {e}");
             Response::error(500, &format!("Windows refused the request: {e}"))
@@ -429,7 +498,203 @@ fn action(route: &str, data: &Value) -> Response {
     }
 }
 
+/// `{"action": play|pause|toggle|next|previous|mute|unmute}` or `{"volume": 0-100}`.
+fn parse_sound(data: &Value) -> Option<Cmd> {
+    if let Some(Value::Str(a)) = data.get("action") {
+        return Some(match a.as_str() {
+            "play" => Cmd::Media(Media::Play),
+            "pause" => Cmd::Media(Media::Pause),
+            "toggle" => Cmd::Media(Media::Toggle),
+            "next" => Cmd::Media(Media::Next),
+            "previous" => Cmd::Media(Media::Previous),
+            "mute" => Cmd::Mute(true),
+            "unmute" => Cmd::Mute(false),
+            _ => return None,
+        });
+    }
+    match data.get("volume") {
+        Some(Value::Num(v)) if (0.0..=100.0).contains(v) => Some(Cmd::Volume(v.round() as u8)),
+        _ => None,
+    }
+}
+
+/// A delay in seconds from `{"delay": …}` (missing means now), within 0 to MAX_DELAY.
+fn parse_delay(data: &Value) -> Option<f64> {
+    if !matches!(data, Value::Obj(_)) {
+        return None;
+    }
+    let delay = match data.get("delay") {
+        None => Some(0.0),
+        Some(Value::Num(n)) => Some(*n),
+        Some(Value::Bool(b)) => Some(*b as u8 as f64),
+        Some(Value::Str(s)) => s.trim().parse::<f64>().ok(),
+        Some(_) => None,
+    };
+    delay.filter(|d| (0.0..=MAX_DELAY).contains(d))
+}
+
+/// The routes that answer with their own JSON rather than the status: the browser helpers,
+/// Spotify, YouTube and browser windows. None for any other route.
+fn extra(route: &str, data: &Value) -> Option<Response> {
+    let text = |k: &str| match data.get(k) {
+        Some(Value::Str(s)) => s.trim().to_string(),
+        _ => String::new(),
+    };
+    let int = |k: &str| match data.get(k) {
+        Some(Value::Num(n)) if n.fract() == 0.0 && n.abs() < 1e12 => Some(*n as i64),
+        _ => None,
+    };
+    let browser = text("browser");
+    let want = Some(browser.as_str()).filter(|b| !b.is_empty());
+    let note = |n: String| format!("{{\"note\": {}}}", json::string(&n));
+    let ok = || "{\"ok\": true}".to_string();
+    // A test run logs what it would do in a browser rather than doing it (searching is fine).
+    let dry = |what: String| {
+        crate::info!("dry run: would {what}");
+        Some(Response::json(200, note("Test mode: nothing changed.".into())))
+    };
+    let result: Result<String, String> = match route {
+        "/api/ext/state" => ext::state(data).map(|_| ok()),
+        "/api/ext/poll" => ext::poll(data),
+        "/api/ext/result" => ext::result(data).map(|_| ok()),
+
+        "/api/spotify/client" => spotify::set_client_id(&text("client_id")).map(|_| spotify::status_json()),
+        "/api/spotify/signin" => spotify::sign_in_on_pc().map(|_| spotify::status_json()),
+        "/api/spotify/disconnect" => {
+            spotify::disconnect();
+            Ok(spotify::status_json())
+        }
+        "/api/spotify/search" => match text("q") {
+            q if q.is_empty() => spotify::playlists(),
+            q if q.chars().count() > 200 => Err("That search is too long.".into()),
+            q => spotify::search(&q),
+        },
+        "/api/spotify/play" => spotify::play(&text("uri")).map(note),
+
+        "/api/youtube/search" => match text("q") {
+            q if q.is_empty() || q.chars().count() > 200 => Err("Type something to search for.".into()),
+            q => ext::command(want, "youtube_search", &format!("\"q\": {}", json::string(&q)), Duration::from_secs(15))
+                .map(|v| json::write(&v)),
+        },
+        "/api/youtube/play" => {
+            let video = text("video");
+            if !valid_video_id(&video) {
+                return Some(Response::error(400, "That isn't a YouTube video id."));
+            }
+            if crate::cfg().dry_run {
+                return dry(format!("play YouTube video {video}"));
+            }
+            let tab = int("tab").map_or(String::new(), |t| format!(", \"tab\": {t}"));
+            ext::command(want, "youtube_play", &format!("\"video\": {}{tab}", json::string(&video)), Duration::from_secs(10))
+                .map(|v| json::write(&v))
+        }
+        "/api/browser/control" => {
+            let action = text("action");
+            let (Some(tab), true) = (int("tab"), BROWSER_ACTIONS.contains(&action.as_str())) else {
+                return Some(Response::error(400, "Send a tab and an action."));
+            };
+            if crate::cfg().dry_run {
+                return dry(format!("{action} tab {tab} in the browser"));
+            }
+            let mut fields = format!("\"tab\": {tab}, \"action\": {}", json::string(&action));
+            for k in ["to", "by"] {
+                if let Some(Value::Num(n)) = data.get(k) {
+                    fields += &format!(", \"{k}\": {}", json::number(*n));
+                }
+            }
+            ext::command(want, "control", &fields, Duration::from_secs(6)).map(|v| json::write(&v))
+        }
+        "/api/browser/fullscreen" => {
+            let Some(tab) = int("tab") else { return Some(Response::error(400, "Send a tab.")) };
+            browser::fullscreen(want, tab, data.get("on") != Some(&Value::Bool(false))).map(note)
+        }
+        "/api/browser/move" => {
+            let (Some(tab), Some(n)) = (int("tab"), int("monitor")) else {
+                return Some(Response::error(400, "Send a tab and a screen."));
+            };
+            let maximize = match data.get("maximize") {
+                Some(Value::Bool(b)) => Some(*b),
+                _ => None,
+            };
+            browser::move_to(want, tab, n.max(0) as usize, maximize).map(note)
+        }
+        _ => return None,
+    };
+    Some(match result {
+        Ok(body) => Response::json(200, body),
+        Err(e) => Response::error(502, &e),
+    })
+}
+
+const BROWSER_ACTIONS: [&str; 8] = ["play", "pause", "toggle", "next", "previous", "seek", "mute", "unmute"];
+
+fn valid_video_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// `{"mode": "off" | "dim" | "scene", "scene": id}`; no mode means off.
+fn parse_mode(data: &Value) -> Option<Mode> {
+    match data.get("mode") {
+        None | Some(Value::Null) => Some(Mode::Off),
+        Some(Value::Str(m)) => match m.as_str() {
+            "off" => Some(Mode::Off),
+            "dim" => Some(Mode::Dim),
+            "scene" => match data.get("scene") {
+                Some(Value::Str(id)) if screens::valid_scene(id) => Some(Mode::Scene(id.clone())),
+                _ => None,
+            },
+            _ => None,
+        },
+        Some(_) => None,
+    }
+}
+
+/// The JSON the page polls: the screens' timer, what the screens are doing now, the
+/// monitors, and `sound`.
+pub fn status() -> String {
+    let timer = BEDTIME.status();
+    let (state, scene) = screens::current();
+    let scene = scene.map_or("null".into(), |s| json::string(&s));
+    crate::display::per_monitor_dpi();
+    let monitors: Vec<String> = crate::display::monitors()
+        .iter()
+        .map(|m| {
+            format!(
+                "{{\"primary\": {}, \"x\": {}, \"y\": {}, \"w\": {}, \"h\": {}}}",
+                m.primary,
+                m.rect.left,
+                m.rect.top,
+                m.rect.width(),
+                m.rect.height()
+            )
+        })
+        .collect();
+    let sound = sound::call(Cmd::Status);
+    format!(
+        "{}, \"screens\": \"{state}\", \"screen_scene\": {scene}, \"monitors\": [{}], \"sound\": {sound}, \
+         \"spotify\": {}, \"browsers\": {}}}",
+        timer.trim_end().trim_end_matches('}'),
+        monitors.join(", "),
+        spotify::status_json(),
+        ext::status_json()
+    )
+}
+
 /// The host[:port] of an Origin such as "http://192.168.1.20:39847", as urlsplit() gives it.
+/// True for the names a phone or browser reaches this PC by: an IP address, localhost, or a
+/// name whose first label is the PC's name (NAME, NAME.local, NAME.lan, NAME.tailnet.ts.net).
+fn our_host(host: &str, pc: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(v6) => return v6.split(']').next().is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok()),
+        None => host.rsplit_once(':').filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(h, _)| h),
+    };
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    name.parse::<std::net::Ipv4Addr>().is_ok()
+        || name == "localhost"
+        || name.ends_with(".localhost")
+        || (!pc.is_empty() && name.split('.').next() == Some(pc.to_ascii_lowercase().as_str()))
+}
+
 fn netloc(url: &str) -> &str {
     let Some((scheme, rest)) = url.split_once(':') else { return "" };
     let scheme_ok = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -648,6 +913,58 @@ mod tests {
         for bad in ["/../server.py", "/%2e%2e/server.py", "/a/..%2f..%2fx", "/..%5cserver.py", "/C:/x", "/%zz", "/a%00b"] {
             assert!(segments(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn sound_bodies_are_parsed() {
+        let p = |s: &str| parse_sound(&json::parse(s).unwrap());
+        assert_eq!(p(r#"{"action": "play"}"#), Some(Cmd::Media(Media::Play)));
+        assert_eq!(p(r#"{"action": "toggle"}"#), Some(Cmd::Media(Media::Toggle)));
+        assert_eq!(p(r#"{"action": "previous"}"#), Some(Cmd::Media(Media::Previous)));
+        assert_eq!(p(r#"{"action": "mute"}"#), Some(Cmd::Mute(true)));
+        assert_eq!(p(r#"{"action": "unmute"}"#), Some(Cmd::Mute(false)));
+        assert_eq!(p(r#"{"volume": 64}"#), Some(Cmd::Volume(64)));
+        assert_eq!(p(r#"{"volume": 0}"#), Some(Cmd::Volume(0)));
+        for bad in [r#"{"volume": 101}"#, r#"{"volume": -1}"#, r#"{"volume": "x"}"#, r#"{"action": "dance"}"#, "[]", "{}"] {
+            assert_eq!(p(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_our_names_are_served() {
+        for ok in ["192.168.0.3:39847", "127.0.0.1", "[::1]:39847", "localhost:39847", "app.localhost",
+                   "XPC-1:39847", "xpc-1.local", "xpc-1.tail1234.ts.net:39847", "xpc-1.lan."] {
+            assert!(our_host(ok, "xPC-1"), "{ok}");
+        }
+        for bad in ["evil.example:39847", "xpc-1x.lan", "evil.xpc-1.lan", "[nope]:1", "", "localhost.evil.com"] {
+            assert!(!our_host(bad, "xPC-1"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn browser_requests_are_checked() {
+        assert!(valid_video_id("dQw4w9WgXcQ"));
+        assert!(valid_video_id("a-b_c-d_e-f"));
+        for bad in ["", "short", "dQw4w9WgXcQx", "dQw4w9WgXc!", "../../etc/x"] {
+            assert!(!valid_video_id(bad), "{bad}");
+        }
+        let empty = json::parse("{}").unwrap();
+        let control = |body: &str| extra("/api/browser/control", &json::parse(body).unwrap()).map(|r| r.code);
+        assert_eq!(control(r#"{"tab": 1, "action": "explode"}"#), Some(400));
+        assert_eq!(control(r#"{"action": "play"}"#), Some(400));
+        assert_eq!(extra("/api/youtube/play", &json::parse(r#"{"video": "nope"}"#).unwrap()).map(|r| r.code), Some(400));
+        assert!(extra("/api/status", &empty).is_none());
+    }
+
+    #[test]
+    fn modes_are_parsed() {
+        let p = |s: &str| parse_mode(&json::parse(s).unwrap());
+        assert_eq!(p(r#"{"delay": 0}"#), Some(Mode::Off));
+        assert_eq!(p(r#"{"mode": "dim"}"#), Some(Mode::Dim));
+        assert_eq!(p(r#"{"mode": "scene", "scene": "aurora"}"#), Some(Mode::Scene("aurora".into())));
+        assert_eq!(p(r#"{"mode": "scene"}"#), None);
+        assert_eq!(p(r#"{"mode": "scene", "scene": "../x"}"#), None);
+        assert_eq!(p(r#"{"mode": "party"}"#), None);
     }
 
     #[test]

@@ -95,6 +95,11 @@ impl<E: Env> NightGuard<E> {
         self.env.listen(true);
     }
 
+    /// True while the screens are meant to be off.
+    pub fn is_armed(&self) -> bool {
+        self.lock().armed
+    }
+
     pub fn disarm(&self) {
         self.lock().armed = false;
         self.env.listen(false);
@@ -164,6 +169,13 @@ impl<E: Env> NightGuard<E> {
                 return Decision::Idle;
             }
             let tick = self.env.input_tick();
+            // Mouse reports that moved nothing (a mouse or a hub waking up as the monitors
+            // power down) update the input tick, but no person made them.
+            let still = self.raw_ok.load(Ordering::SeqCst) && !s.other && s.moves > 0 && s.moved == 0;
+            if still {
+                s.tick = tick;
+                reset_input(&mut s);
+            }
             if tick == s.tick {
                 if s.returns >= MAX_RETURNS {
                     s.armed = false;
@@ -200,7 +212,7 @@ impl<E: Env> NightGuard<E> {
                 self.env.listen(false);
             }
             Decision::ReOff(n) => {
-                crate::info!("screens came back on with no keyboard or mouse input; turning them off again ({n})");
+                crate::info!("screens came back on with no key, click or mouse movement; turning them off again ({n})");
                 self.env.turn_off();
             }
             Decision::Nudge { moved, nudges } => {
@@ -305,6 +317,28 @@ mod tests {
         g.input_seen(1, 1, false);
         assert!(matches!(wake(&g), Decision::Person(r) if r.contains("soon after the last")));
         assert_eq!(fake.offs(), 1);
+    }
+
+    #[test]
+    fn mouse_reports_with_no_movement_are_not_a_person() {
+        // The log from 2 Dec: a mouse report with 0 counts woke the screens, and another
+        // 1.4 s later counted as "a second small mouse movement", so they stayed on.
+        let fake = Fake::default();
+        let g = armed(&fake);
+        fake.input();
+        g.input_seen(0, 0, false);
+        assert_eq!(wake(&g), Decision::ReOff(1));
+        fake.later(1.4);
+        fake.input();
+        g.input_seen(0, 0, false);
+        g.input_seen(0, 0, false);
+        assert_eq!(wake(&g), Decision::ReOff(2));
+        assert_eq!(fake.offs(), 2);
+        // A real movement afterwards still gets in at once.
+        fake.later(5.0);
+        fake.input();
+        g.input_seen(1, 1, false);
+        assert_eq!(wake(&g), Decision::Nudge { moved: 2, nudges: 1 });
     }
 
     #[test]
