@@ -5,7 +5,8 @@
 //! on any mouse or keyboard input (or the page's "Wake screens" button).
 //!
 //! Runs in the logged-in user's session (Task Scheduler, at log on). A Windows service
-//! would live in session 0 and could not reach the desktop's monitors.
+//! would live in session 0 and could not reach the desktop's monitors. That task starts a
+//! small watcher, which runs the server and restarts it if it crashes (keeper.rs).
 //!
 //! Options: --port N (or NIGHTFALL_PORT; default 39847), --dry-run (or NIGHTFALL_DRY_RUN=1:
 //! log instead of acting), NIGHTFALL_WEB (serve the page from this folder instead of web\
@@ -21,6 +22,7 @@ mod ext;
 mod guard;
 mod http;
 mod json;
+mod keeper;
 mod log;
 mod net;
 mod qr;
@@ -73,13 +75,19 @@ fn main() {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    // Started by the sign-in task (or by hand): watch over the server, restarting it if it
+    // crashes. Started by that watcher: be the server, and stop when the watcher does.
+    match flag("--worker").and_then(|pid| pid.parse::<u32>().ok()) {
+        None => std::process::exit(keeper::run(&args)),
+        Some(watcher) => keeper::exit_with(watcher),
+    }
     let port = match flag("--port").or_else(|| std::env::var("NIGHTFALL_PORT").ok()) {
         None => 39847,
         Some(v) => match v.trim().parse::<u16>() {
             Ok(p) if p > 0 => p,
             _ => {
                 error!("NIGHTFALL_PORT must be a port number, not {v:?}");
-                std::process::exit(2);
+                std::process::exit(keeper::GIVE_UP);
             }
         },
     };
@@ -109,7 +117,7 @@ fn main() {
             }
             Err(e) => {
                 error!("port {port} is busy ({e}); is Nightfall already running?");
-                std::process::exit(1);
+                std::process::exit(keeper::GIVE_UP);
             }
         }
     };

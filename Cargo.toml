@@ -1,6 +1,6 @@
 [package]
 name = "nightfall"
-version = "2.4.0"
+version = "2.4.1"
 edition = "2021"
 description = "Turn a Windows PC's monitors off from your phone"
 license = "MIT"
@@ -13,4 +13,7 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "unwind"
-strip = true
+# Function names and line numbers go in nightfall.pdb, beside the .exe rather than in it, so
+# a crash address (from the log or a crash dump) can be traced to the code.
+debug = "line-tables-only"
+strip = "none"

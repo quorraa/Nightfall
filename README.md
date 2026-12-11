@@ -243,6 +243,10 @@ Nightfall is written in Rust with no crates, just the standard library and Windo
 in your desktop session rather than as a service, because a Windows service lives in session 0
 and can't reach the monitors. It puts them to sleep with `SC_MONITORPOWER`.
 
+What starts at sign-in is a small watcher that runs the server and starts it again within seconds
+if it ever crashes, so a crash can't leave the phone without a PC or the screens dimmed. (Task
+Scheduler's own "restart on failure" only covers a program that fails to start.)
+
 <details>
 <summary><b>Keeping the screens off</b></summary>
 <br>
@@ -339,6 +343,9 @@ hiding the light.
 - `NIGHTFALL_WEB=<folder>` serves the page from another folder instead of the copy built in.
 - The log is `logs\nightfall.log` next to the program, or `%LOCALAPPDATA%\Nightfall\logs` when that
   folder can't be written (as in Program Files). The manage window links to it.
+- If the server crashes, the log says so, and Windows keeps a small crash dump in
+  `%LOCALAPPDATA%\CrashDumps` (the installer turns that on for `nightfall.exe` only). `nightfall.pdb`
+  from the release matches it.
 - The certificate authority's certificate is `%LOCALAPPDATA%\Nightfall\tls\nightfall-ca.crt`.
 
 </details>

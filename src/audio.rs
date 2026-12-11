@@ -150,7 +150,14 @@ impl Drop for Com {
 
 impl Com {
     fn new(p: Ptr) -> Option<Com> {
-        (!p.is_null()).then_some(Com(p))
+        // Not `then_some(Com(p))`: that builds and drops a Com(null) when p is null, and
+        // dropping one calls Release through address 0. The optimizer takes that as proof
+        // that p is never null and removes this check.
+        if p.is_null() {
+            None
+        } else {
+            Some(Com(p))
+        }
     }
 
     /// The method in vtable slot `i`, typed by the caller.
@@ -395,6 +402,13 @@ mod tests {
     #[test]
     fn guids_are_16_bytes() {
         assert_eq!(std::mem::size_of::<GUID>(), 16);
+    }
+
+    /// Windows says "nothing playing" with S_OK and a null session. That has to come back as
+    /// None, not as an object whose first call reads address 0 (2.4.0 crashed this way).
+    #[test]
+    fn a_null_interface_is_none() {
+        assert!(Com::new(null_mut()).is_none());
     }
 
     /// Reads (never changes) this PC's volume and what's playing.

@@ -29,6 +29,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_PORT: u16 = 39847;
 const TASK: &str = "Nightfall";
 const APP_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Nightfall";
+/// Windows Error Reporting keeps a small crash dump of nightfall.exe in %LOCALAPPDATA%\CrashDumps.
+const CRASH_DUMPS_KEY: &str = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\nightfall.exe";
 const ERROR_CANCELLED: i32 = 1223;
 
 // --- Windows API ---------------------------------------------------------------------
@@ -1083,6 +1085,8 @@ fn install(port: u16, user: &str) -> io::Result<()> {
             ("Port", RegValue::Number(port as u32)),
         ],
     )?;
+    // If the server ever crashes, a small dump says where (the watcher restarts it either way).
+    let _ = reg_write(HKEY_LOCAL_MACHINE, CRASH_DUMPS_KEY, &[("DumpType", RegValue::Number(1)), ("DumpCount", RegValue::Number(3))]);
     create_shortcut(&shortcut_path(), &exe, "Check on Nightfall, stop it or change its port")?;
 
     tool("schtasks.exe", &format!("/Run /TN \"{TASK}\"")).map(drop)
@@ -1291,9 +1295,16 @@ fn uninstall(keep_settings: bool) -> io::Result<()> {
     let _ = tool("netsh.exe", &format!("advfirewall firewall delete rule name=\"{}\"", firewall_rule(i.port)));
     let _ = fs::remove_file(shortcut_path());
     reg_delete(HKEY_LOCAL_MACHINE, APP_KEY);
+    reg_delete(HKEY_LOCAL_MACHINE, CRASH_DUMPS_KEY);
     if !keep_settings {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let _ = fs::remove_dir_all(PathBuf::from(local).join("Nightfall"));
+            let local = PathBuf::from(local);
+            let _ = fs::remove_dir_all(local.join("Nightfall"));
+            for dump in fs::read_dir(local.join("CrashDumps")).into_iter().flatten().flatten() {
+                if dump.file_name().to_string_lossy().to_ascii_lowercase().starts_with("nightfall.exe.") {
+                    let _ = fs::remove_file(dump.path());
+                }
+            }
         }
         crate::cert::delete_keys(); // the https certificate authority's and server's keys
     }
