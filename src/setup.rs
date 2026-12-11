@@ -13,6 +13,7 @@
 //! --do-install / --do-uninstall. Changing the port is a reinstall with the new port.
 #![allow(non_snake_case, clippy::upper_case_acronyms)]
 
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -21,9 +22,10 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::json;
+use crate::{json, update};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_PORT: u16 = 39847;
@@ -278,9 +280,20 @@ const TDCBF_CLOSE_BUTTON: u32 = 0x20;
 const IDCANCEL: i32 = 2;
 const IDCLOSE: i32 = 8;
 
-struct CallbackData {
+struct CallbackData<'a> {
     shield: Vec<i32>,
+    /// Asked every so often while the dialog is open; when it has a footer, that replaces
+    /// the one shown (the manage window's update check finishing).
+    later_footer: Option<&'a dyn Fn() -> Option<String>>,
+    /// The footer put in by `later_footer`, kept alive while it's shown.
+    footer: RefCell<Option<Vec<u16>>>,
+    /// Set when a link chose an action (UPDATE): the dialog closes and returns it.
+    chosen: Cell<i32>,
 }
+
+/// The manage window's "Update to x.y.z" link.
+const UPDATE_LINK: &str = "nightfall:update";
+const UPDATE: i32 = 116;
 
 /// Show Nightfall's icon in a window's title bar and taskbar button.
 unsafe fn set_window_icons(hwnd: HWND) {
@@ -299,17 +312,37 @@ unsafe fn set_window_icons(hwnd: HWND) {
 unsafe extern "system" fn dialog_callback(hwnd: HWND, msg: u32, _w: usize, l: isize, data: isize) -> i32 {
     const TDN_CREATED: u32 = 0;
     const TDN_HYPERLINK_CLICKED: u32 = 3;
+    const TDN_TIMER: u32 = 4;
+    const TDM_CLICK_BUTTON: u32 = 0x400 + 102;
+    const TDM_SET_ELEMENT_TEXT: u32 = 0x400 + 108;
     const TDM_SET_BUTTON_ELEVATION_REQUIRED_STATE: u32 = 0x400 + 115;
+    const TDE_FOOTER: usize = 2;
+    let data = &*(data as *const CallbackData);
     match msg {
         TDN_CREATED => {
-            let data = &*(data as *const CallbackData);
             for id in &data.shield {
                 SendMessageW(hwnd, TDM_SET_BUTTON_ELEVATION_REQUIRED_STATE, *id as usize, 1);
             }
             set_window_icons(hwnd);
         }
+        TDN_TIMER => {
+            let mut footer = data.footer.borrow_mut();
+            if footer.is_none() {
+                if let Some(text) = data.later_footer.and_then(|f| f()) {
+                    let text = footer.insert(wide(&text));
+                    SendMessageW(hwnd, TDM_SET_ELEMENT_TEXT, TDE_FOOTER, text.as_ptr() as isize);
+                }
+            }
+        }
         TDN_HYPERLINK_CLICKED => {
-            ShellExecuteW(hwnd, wide("open").as_ptr(), l as *const u16, null(), null(), 1);
+            let href = l as *const u16;
+            let len = (0..).take_while(|&i| *href.add(i) != 0).count();
+            if String::from_utf16_lossy(std::slice::from_raw_parts(href, len)) == UPDATE_LINK {
+                data.chosen.set(UPDATE);
+                SendMessageW(hwnd, TDM_CLICK_BUTTON, IDCLOSE as usize, 0);
+            } else {
+                ShellExecuteW(hwnd, wide("open").as_ptr(), href, null(), null(), 1);
+            }
         }
         _ => {}
     }
@@ -336,6 +369,12 @@ fn show(d: &Dialog) -> i32 {
 /// Show a dialog with a checkbox under the buttons (`check`: its label and whether it starts
 /// ticked); returns the id of the button pressed and whether the box was ticked.
 fn show_with_check(d: &Dialog, check: Option<(&str, bool)>) -> (i32, bool) {
+    show_full(d, check, None)
+}
+
+/// `show_with_check`, plus a footer that can arrive while the dialog is open (see
+/// CallbackData::later_footer).
+fn show_full(d: &Dialog, check: Option<(&str, bool)>, later_footer: Option<&dyn Fn() -> Option<String>>) -> (i32, bool) {
     let title = wide("Nightfall");
     let check_label = check.map(|(label, _)| wide(label));
     let check_flag = if check.is_some_and(|(_, on)| on) { 0x100 } else { 0 }; // TDF_VERIFICATION_FLAG_CHECKED
@@ -345,7 +384,8 @@ fn show_with_check(d: &Dialog, check: Option<(&str, bool)>) -> (i32, bool) {
     let labels: Vec<Vec<u16>> = d.buttons.iter().map(|(_, t)| wide(t)).collect();
     let buttons: Vec<TASKDIALOG_BUTTON> =
         d.buttons.iter().zip(&labels).map(|((id, _), l)| TASKDIALOG_BUTTON { id: *id, text: l.as_ptr() }).collect();
-    let data = CallbackData { shield: d.shield.to_vec() };
+    let data = CallbackData { shield: d.shield.to_vec(), later_footer, footer: RefCell::new(None), chosen: Cell::new(0) };
+    let timer = if later_footer.is_some() { 0x800 } else { 0 }; // TDF_CALLBACK_TIMER
     let command_links = d.buttons.iter().any(|(_, t)| t.contains('\n'));
     let (instance, icon) = match d.icon {
         Icon::App => (unsafe { GetModuleHandleW(null()) }, 1usize),
@@ -356,7 +396,7 @@ fn show_with_check(d: &Dialog, check: Option<(&str, bool)>) -> (i32, bool) {
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
         hwndParent: 0,
         hInstance: instance,
-        dwFlags: 0x01 | 0x08 | check_flag | if command_links { 0x10 } else { 0 }, // hyperlinks, Esc closes, command links
+        dwFlags: 0x01 | 0x08 | check_flag | timer | if command_links { 0x10 } else { 0 }, // hyperlinks, Esc closes, command links
         dwCommonButtons: d.common,
         pszWindowTitle: title.as_ptr(),
         pszMainIcon: icon,
@@ -382,7 +422,8 @@ fn show_with_check(d: &Dialog, check: Option<(&str, bool)>) -> (i32, bool) {
     let mut checked: BOOL = 0;
     if let Some(f) = task_dialog() {
         if unsafe { f(&config, &mut pressed, null_mut(), &mut checked) } == 0 {
-            return (pressed, checked != 0);
+            let chosen = data.chosen.get();
+            return (if chosen != 0 { chosen } else { pressed }, checked != 0);
         }
     }
     // No task dialogs (shouldn't happen on Windows 10/11): a plain message box, and the
@@ -1121,6 +1162,12 @@ fn manage_buttons<'a>(running: bool, ts: &Tailscale, port_button: &'a str) -> Ve
 /// The manage window: is it running, where to open it, and what you can do with it. It comes
 /// back after each action until it's closed.
 fn manage(mut port: u16, mut just_installed: bool) -> i32 {
+    // Ask GitHub for the latest version while the window is up; None inside means it failed.
+    let latest: Arc<OnceLock<Option<update::Release>>> = Arc::new(OnceLock::new());
+    let answer = latest.clone();
+    std::thread::spawn(move || {
+        let _ = answer.set(update::latest().ok());
+    });
     loop {
         let running = is_running(port);
         let instruction = match (running, just_installed) {
@@ -1142,19 +1189,35 @@ fn manage(mut port: u16, mut just_installed: bool) -> i32 {
         };
         let port_button = format!("Change the port\nIt's {port} now");
         let buttons = manage_buttons(running, &ts, &port_button);
-        let version = installed().map(|i| {
-            format!("Version {}  ·  <a href=\"{RELEASES}\">Check for updates</a>", build_text(&i.version, &i.exe()))
-        });
-        let choice = show(&Dialog {
+        let this = installed();
+        let footer_for = |answer: Option<&Option<update::Release>>| {
+            this.as_ref().map(|i| version_footer(&build_text(&i.version, &i.exe()), &i.version, answer))
+        };
+        let footer = footer_for(latest.get());
+        let later = || latest.get().and_then(|answer| footer_for(Some(answer)));
+        let dialog = Dialog {
             instruction,
             content: &content,
-            footer: version.as_deref(),
+            footer: footer.as_deref(),
             icon: Icon::App,
             buttons: &buttons,
             shield: &[CHANGE_PORT, REMOVE],
             common: TDCBF_CLOSE_BUTTON,
-        });
+        };
+        let checking = latest.get().is_none() && this.is_some();
+        let (choice, _) = show_full(&dialog, None, if checking { Some(&later) } else { None });
         match choice {
+            UPDATE => {
+                let Some(Some(release)) = latest.get() else { continue };
+                match update::download(release) {
+                    Ok(exe) => {
+                        // The new copy offers the update itself, showing both versions.
+                        unsafe { ShellExecuteW(0, wide("open").as_ptr(), wide_path(&exe).as_ptr(), null(), null(), 1) };
+                        return 0;
+                    }
+                    Err(e) => return error_dialog("Nightfall couldn't download the update", &e),
+                }
+            }
             OPEN => {
                 let url = wide(&format!("http://127.0.0.1:{port}"));
                 unsafe { ShellExecuteW(0, wide("open").as_ptr(), url.as_ptr(), null(), null(), 1) };
@@ -1187,6 +1250,21 @@ fn manage(mut port: u16, mut just_installed: bool) -> i32 {
             _ => return 0,
         }
     }
+}
+
+/// The manage window's last line: the installed version and build, then what GitHub said
+/// (`answer`: None while still asking, Some(None) if that failed).
+fn version_footer(build: &str, installed: &str, answer: Option<&Option<update::Release>>) -> String {
+    let news = match answer {
+        None => "Checking for updates…".to_string(),
+        Some(Some(r)) if update::newer(&r.version, installed) => format!(
+            "<a href=\"{UPDATE_LINK}\">Update to {}</a>  ·  <a href=\"{RELEASES}/latest\">What's new</a>",
+            r.version
+        ),
+        Some(Some(_)) => "Up to date".to_string(),
+        Some(None) => format!("<a href=\"{RELEASES}\">Check for updates</a>"),
+    };
+    format!("Version {build}  ·  {news}")
 }
 
 /// Ask for a new port and reinstall on it. Returns the new port once it's in place.
@@ -1362,6 +1440,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn version_line_says_what_github_said() {
+        let build = "2.4.1, built 2026-12-11 09:23";
+        let newer = Some(update::release_for_test("2.5.0"));
+        let same = Some(update::release_for_test("2.4.1"));
+        assert_eq!(version_footer(build, "2.4.1", None), "Version 2.4.1, built 2026-12-11 09:23  ·  Checking for updates…");
+        assert_eq!(version_footer(build, "2.4.1", Some(&same)), "Version 2.4.1, built 2026-12-11 09:23  ·  Up to date");
+        let offer = version_footer(build, "2.4.1", Some(&newer));
+        assert!(offer.contains("<a href=\"nightfall:update\">Update to 2.5.0</a>"), "{offer}");
+        assert!(version_footer(build, "2.4.1", Some(&None)).ends_with(&format!("<a href=\"{RELEASES}\">Check for updates</a>")));
+    }
+
+    #[test]
     fn builds_are_compared_byte_for_byte() {
         let dir = std::env::temp_dir().join(format!("nightfall-build-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -1458,6 +1548,26 @@ mod tests {
         for want in ["--serve --port 39999", "InteractiveToken", "PT0S", "<Count>10</Count>", "IgnoreNew"] {
             assert!(shown.contains(want), "{want} missing from\n{shown}");
         }
+    }
+
+    /// Shows a dialog whose footer turns into an update link after a moment; clicking the link
+    /// must close it with UPDATE. `cargo test -- --ignored update_link_closes`
+    #[test]
+    #[ignore]
+    fn update_link_closes_with_update() {
+        let started = Instant::now();
+        let release = Some(update::release_for_test("9.9.9"));
+        let later = || (started.elapsed() > Duration::from_secs(1)).then(|| version_footer("2.4.1", "2.4.1", Some(&release)));
+        let dialog = Dialog {
+            instruction: "Update link test",
+            content: "Click Update to 9.9.9.",
+            footer: Some("Version 2.4.1  ·  Checking for updates…"),
+            icon: Icon::App,
+            buttons: &[],
+            shield: &[],
+            common: TDCBF_CLOSE_BUTTON,
+        };
+        assert_eq!(show_full(&dialog, None, Some(&later)).0, UPDATE);
     }
 
     /// Shows the manage window for the installed port, to look at. `cargo test -- --ignored manage_window`

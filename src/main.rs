@@ -31,6 +31,7 @@ mod setup;
 mod sound;
 mod spotify;
 mod tls;
+mod update;
 mod win;
 
 use std::path::PathBuf;

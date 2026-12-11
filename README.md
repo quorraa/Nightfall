@@ -116,8 +116,9 @@ maximized or not. With the helper in several browsers, the phone picks one, or *
 one playing YouTube.
 
 **On the PC**, open **Nightfall** from the Start menu. It shows whether Nightfall is running, the
-addresses to open on your phone, and the installed version with a link to check for updates. It
-lets you:
+addresses to open on your phone, and the installed version. It checks GitHub for a newer release
+by itself; when there is one, **Update to x.y.z** downloads it, checks it against the SHA-256
+GitHub lists, and opens it to install. It lets you:
 
 - open it in this PC's browser,
 - stop it or start it again,
