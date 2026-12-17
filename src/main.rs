@@ -26,6 +26,7 @@ mod keeper;
 mod log;
 mod net;
 mod qr;
+mod scene_profiles;
 mod screens;
 mod setup;
 mod sound;
@@ -134,6 +135,8 @@ fn main() {
     }
     if !config.dry_run {
         screens::restore_saved_brightness();
+        // Scene windows left open by a copy that crashed keep their profiles; trim the rest.
+        scene_profiles::trim();
     }
     win::start_display_watcher();
     tls::start(config.host.clone());

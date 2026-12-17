@@ -12,6 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::display::{self, Monitor};
+use crate::scene_profiles;
 
 /// How dark the dim layer is (0-255) on monitors whose brightness Nightfall can't lower,
 /// and on top of the lowered brightness on those it can.
@@ -361,7 +362,7 @@ pub fn show_scene(id: &str) -> io::Result<()> {
     let mut children = Vec::new();
     for (n, m) in monitors.iter().enumerate() {
         let url = format!("http://127.0.0.1:{port}/screen.html?scene={id}&monitor={n}");
-        let profile = crate::data_dir().join("screen-profiles").join(n.to_string());
+        let profile = scene_profiles::root().join(n.to_string());
         let child = Command::new(&edge)
             .arg(format!("--app={url}"))
             .arg(format!("--user-data-dir={}", profile.display()))
@@ -375,6 +376,7 @@ pub fn show_scene(id: &str) -> io::Result<()> {
                 "--autoplay-policy=no-user-gesture-required",
                 "--disable-features=msEdgeSidebarV2,msUndersideButton,Translate,msImplicitSignin",
             ])
+            .args(scene_profiles::EDGE_FLAGS)
             .spawn();
         match child {
             Ok(c) => children.push(c),
@@ -433,6 +435,7 @@ fn close_scenes(mut children: Vec<Child>) -> Option<JoinHandle<()>> {
             }
         }
         crate::info!("scene windows closed");
+        scene_profiles::trim_when_closed();
     }))
 }
 
