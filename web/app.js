@@ -268,8 +268,21 @@ if (/Android/.test(navigator.userAgent) && location.protocol === 'http:' && !mat
   $('#installLink').hidden = false;
 }
 
+// The screens just came on: a warm glow rises from the horizon and the line under the clock
+// says so for a few seconds.
+let wokeTimer = 0;
+function showWoke() {
+  $('#wokeText').textContent = state.dryRun ? 'Test mode: screens unchanged' : 'Screens awake';
+  const body = document.body;
+  body.classList.remove('just-woke');
+  void body.offsetWidth; // restart the animations when woken twice in a row
+  body.classList.add('just-woke');
+  clearTimeout(wokeTimer);
+  wokeTimer = setTimeout(() => body.classList.remove('just-woke'), 4200);
+}
+
 const actions = {
-  wake: () => run('/api/wake', {}, () => { setMode('idle'); say(state.dryRun ? 'Test mode: nothing changed.' : 'Screens woken.'); }),
+  wake: () => run('/api/wake', {}, () => { setMode('idle'); say(''); showWoke(); }),
   cancel: () => run('/api/cancel', {}, () => { setMode('idle'); say('Timer cancelled.'); }),
   now: () => turnOff(0),
   done: () => { setMode('idle'); say(''); },

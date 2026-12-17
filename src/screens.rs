@@ -99,19 +99,34 @@ pub fn dim() -> io::Result<()> {
 fn dim_until_woken(stop: Arc<AtomicBool>) {
     display::per_monitor_dpi();
     let monitors = display::monitors();
-    let saved: Vec<Vec<Option<(u32, u32, u32)>>> = monitors.iter().map(display::brightness).collect();
-    save_brightness(&monitors, &saved);
     let (mut ddc, mut plain) = (Vec::new(), Vec::new());
-    for (m, b) in monitors.iter().zip(&saved) {
-        if b.iter().any(Option::is_some) {
-            let lowest: Vec<Option<u32>> = b.iter().map(|v| v.map(|(min, _, _)| min)).collect();
-            if !display::set_brightness(m, &lowest) {
-                crate::warning!("{} didn't take the lower brightness", m.device);
+    {
+        let _b = brightness_lock();
+        let before = read_owed();
+        let mut owed = Vec::new();
+        for m in &monitors {
+            let levels = display::brightness(m);
+            for (i, v) in levels.iter().enumerate() {
+                if let Some((min, cur, _)) = v {
+                    let prev = before.iter().find(|o| o.device == m.device && o.index == i);
+                    owed.push(Owed { device: m.device.clone(), index: i, normal: normal_level(prev, *cur), dimmed: Some(*min) });
+                }
             }
-            ddc.push(m.clone());
-        } else {
-            plain.push(m.clone());
+            if levels.iter().any(Option::is_some) {
+                let lowest: Vec<Option<u32>> = levels.iter().map(|v| v.map(|(min, _, _)| min)).collect();
+                if !display::set_brightness(m, &lowest) {
+                    crate::warning!("{} didn't take the lower brightness", m.device);
+                }
+                ddc.push(m.clone());
+            } else {
+                plain.push(m.clone());
+            }
         }
+        // Still owed to a monitor that didn't answer just now: keep it.
+        let unanswered: Vec<Owed> =
+            before.into_iter().filter(|b| !owed.iter().any(|o| o.device == b.device && o.index == b.index)).collect();
+        owed.extend(unanswered);
+        write_owed(&owed);
     }
     let mut layers = display::overlays(&plain, DIM_ALPHA);
     layers.extend(display::overlays(&ddc, DIM_ALPHA_OVER_DDC));
@@ -135,22 +150,15 @@ fn dim_until_woken(stop: Arc<AtomicBool>) {
         std::thread::sleep(Duration::from_millis(100));
     }
     display::close_overlays(&layers);
-    // Look the monitors up again: one switched off or unplugged meanwhile has a new handle.
-    let now = display::monitors();
-    let mut all_back = true;
-    for (m, b) in monitors.iter().zip(&saved) {
-        let back: Vec<Option<u32>> = b.iter().map(|v| v.map(|(_, cur, _)| cur)).collect();
-        if back.iter().all(Option::is_none) {
-            continue;
+    {
+        let _b = brightness_lock();
+        if crate::win::displays_on_for().is_some_and(|d| d >= WAKE_SETTLE) {
+            pay_back();
+        } else {
+            // Woken by someone while the screens were asleep: a monitor still waking up says
+            // yes to a brightness and then ignores it. They get it once they're on.
+            crate::info!("the screens are still waking; their brightness goes back once they're on");
         }
-        let ok = now.iter().find(|n| n.device == m.device).is_some_and(|n| display::set_brightness(n, &back));
-        if !ok {
-            crate::warning!("{} didn't take its brightness back; Nightfall tries again when it next starts", m.device);
-            all_back = false;
-        }
-    }
-    if all_back {
-        let _ = fs::remove_file(saved_path());
     }
     let mut a = active();
     if matches!(&*a, Active::Dim { stop: s, .. } if Arc::ptr_eq(s, &stop)) {
@@ -158,58 +166,156 @@ fn dim_until_woken(stop: Arc<AtomicBool>) {
     }
 }
 
-/// "\\.\DISPLAY2<TAB>0<TAB>35" for each physical monitor that answered, so the brightness
-/// comes back even if Nightfall stops while dimmed.
-fn save_brightness(monitors: &[Monitor], values: &[Levels]) {
-    let text = brightness_lines(monitors.iter().map(|m| m.device.as_str()).zip(values));
-    if !text.is_empty() {
-        let _ = fs::write(saved_path(), text);
+/// How long the displays must have been on before a monitor is trusted to take a brightness.
+pub const WAKE_SETTLE: Duration = Duration::from_secs(3);
+/// Tries at putting the brightness back, a second apart; the try after a set checks it.
+const PAY_BACK_TRIES: u32 = 6;
+
+/// Held while reading, lowering or putting back brightness, so a dim never reads a level
+/// that a put-back is busy changing.
+static BRIGHTNESS: Mutex<()> = Mutex::new(());
+
+fn brightness_lock() -> std::sync::MutexGuard<'static, ()> {
+    BRIGHTNESS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One physical monitor's brightness, owed back after a dim. It stays in brightness.txt
+/// until the monitor reads back `normal`, so neither a restart nor a monitor that ignored
+/// the first try loses it.
+#[derive(Debug, PartialEq, Clone)]
+struct Owed {
+    device: String,
+    index: usize,
+    normal: u32,
+    /// The level the dim set; None in files from before 2.4.3.
+    dimmed: Option<u32>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Done,
+    Set(u32),
+    /// Changed by hand since the dim: leave it.
+    Forget,
+    /// Didn't answer (asleep, busy): try again later.
+    Wait,
+}
+
+fn step(o: &Owed, now: Option<u32>) -> Step {
+    match now {
+        None => Step::Wait,
+        Some(v) if v == o.normal => Step::Done,
+        Some(v) if o.dimmed.is_none_or(|d| d == v) => Step::Set(o.normal),
+        Some(_) => Step::Forget,
     }
 }
 
-/// Each physical monitor's (min, current, max) brightness, or None if it doesn't say.
-type Levels = Vec<Option<(u32, u32, u32)>>;
-
-fn brightness_lines<'a>(list: impl Iterator<Item = (&'a str, &'a Levels)>) -> String {
-    let mut text = String::new();
-    for (device, b) in list {
-        for (i, v) in b.iter().enumerate() {
-            if let Some((_, cur, _)) = v {
-                text += &format!("{device}\t{i}\t{cur}\n");
-            }
-        }
+/// The level to call normal when dimming: one still owed, if the monitor is still at the
+/// level that dim left it at; otherwise what it reads now.
+fn normal_level(owed: Option<&Owed>, now: u32) -> u32 {
+    match owed {
+        Some(o) if o.dimmed.is_none_or(|d| d == now) => o.normal,
+        _ => now,
     }
-    text
 }
 
-fn parse_brightness(text: &str) -> Vec<(String, usize, u32)> {
-    text.lines()
-        .filter_map(|l| {
-            let mut p = l.split('\t');
-            Some((p.next()?.to_string(), p.next()?.parse().ok()?, p.next()?.parse().ok()?))
+/// "\\.\DISPLAY2<TAB>0<TAB>80<TAB>0": device, physical monitor, normal level, dimmed level.
+fn owed_lines(list: &[Owed]) -> String {
+    list.iter()
+        .map(|o| match o.dimmed {
+            Some(d) => format!("{}\t{}\t{}\t{d}\n", o.device, o.index, o.normal),
+            None => format!("{}\t{}\t{}\n", o.device, o.index, o.normal),
         })
         .collect()
 }
 
-/// At startup: if Nightfall stopped while the screens were dimmed, put the brightness back.
-pub fn restore_saved_brightness() {
-    let Ok(text) = fs::read_to_string(saved_path()) else { return };
-    let saved = parse_brightness(&text);
-    display::per_monitor_dpi();
-    for m in display::monitors() {
-        let n = display::brightness(&m).len();
-        let mut values = vec![None; n];
-        for (device, i, v) in &saved {
-            if *device == m.device && *i < n {
-                values[*i] = Some(*v);
+fn parse_owed(text: &str) -> Vec<Owed> {
+    text.lines()
+        .filter_map(|l| {
+            let mut p = l.split('\t');
+            let (device, index, normal) = (p.next()?.to_string(), p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+            let dimmed = match p.next() {
+                Some(d) => Some(d.parse().ok()?),
+                None => None,
+            };
+            Some(Owed { device, index, normal, dimmed })
+        })
+        .collect()
+}
+
+fn read_owed() -> Vec<Owed> {
+    fs::read_to_string(saved_path()).map(|t| parse_owed(&t)).unwrap_or_default()
+}
+
+fn write_owed(list: &[Owed]) {
+    if list.is_empty() {
+        let _ = fs::remove_file(saved_path());
+    } else {
+        let _ = fs::write(saved_path(), owed_lines(list));
+    }
+}
+
+/// Put back the brightness brightness.txt says is owed, checking each monitor takes it.
+/// Call with the brightness lock held.
+fn pay_back() {
+    let mut left = read_owed();
+    for attempt in 0..PAY_BACK_TRIES {
+        if left.is_empty() {
+            break;
+        }
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        // Looked up each time: a monitor that was asleep or unplugged has a new handle.
+        let monitors = display::monitors();
+        let mut still = Vec::new();
+        for o in left {
+            let Some(m) = monitors.iter().find(|m| m.device == o.device) else {
+                still.push(o);
+                continue;
+            };
+            let levels = display::brightness(m);
+            match step(&o, levels.get(o.index).copied().flatten().map(|(_, cur, _)| cur)) {
+                Step::Done => crate::info!("{} is back at brightness {}", o.device, o.normal),
+                Step::Forget => crate::info!("{} was set by hand since the dim; leaving it", o.device),
+                Step::Wait => still.push(o),
+                Step::Set(v) => {
+                    let mut values = vec![None; levels.len()];
+                    values[o.index] = Some(v);
+                    display::set_brightness(m, &values);
+                    still.push(o); // checked on the next try
+                }
             }
         }
-        if values.iter().any(Option::is_some) {
-            display::set_brightness(&m, &values);
-            crate::info!("put the brightness of {} back after a restart", m.device);
-        }
+        left = still;
     }
-    let _ = fs::remove_file(saved_path());
+    for o in &left {
+        crate::warning!("{} hasn't taken its brightness back yet; Nightfall tries again when the screens next come on", o.device);
+    }
+    write_owed(&left);
+}
+
+/// The displays came on a moment ago: pay back brightness a dim still owes, unless a dim is on.
+pub fn displays_woke() {
+    if crate::cfg().dry_run {
+        return;
+    }
+    display::per_monitor_dpi();
+    let _b = brightness_lock();
+    if matches!(*active(), Active::Dim { .. }) || read_owed().is_empty() {
+        return;
+    }
+    pay_back();
+}
+
+/// At startup: if Nightfall stopped while the screens were dimmed, put the brightness back.
+pub fn restore_saved_brightness() {
+    display::per_monitor_dpi();
+    let _b = brightness_lock();
+    if !read_owed().is_empty() {
+        crate::info!("putting back brightness from before a restart");
+        pay_back();
+    }
 }
 
 // --- Scenes ------------------------------------------------------------------------------
@@ -334,17 +440,41 @@ fn close_scenes(mut children: Vec<Child>) -> Option<JoinHandle<()>> {
 mod tests {
     use super::*;
 
+    fn owed(device: &str, index: usize, normal: u32, dimmed: Option<u32>) -> Owed {
+        Owed { device: device.into(), index, normal, dimmed }
+    }
+
     #[test]
-    fn brightness_survives_a_round_trip() {
-        let a = vec![None, Some((0, 35, 100))];
-        let b = vec![Some((10, 80, 100))];
-        let text = brightness_lines([(r"\\.\DISPLAY1", &a), (r"\\.\DISPLAY2", &b)].into_iter());
-        assert_eq!(text, "\\\\.\\DISPLAY1\t1\t35\n\\\\.\\DISPLAY2\t0\t80\n");
-        assert_eq!(
-            parse_brightness(&text),
-            [(r"\\.\DISPLAY1".to_string(), 1, 35), (r"\\.\DISPLAY2".to_string(), 0, 80)]
-        );
-        assert!(parse_brightness("junk\nx\ty\n").is_empty());
+    fn owed_brightness_survives_a_round_trip() {
+        let list = [owed(r"\\.\DISPLAY1", 1, 35, Some(0)), owed(r"\\.\DISPLAY2", 0, 80, Some(10))];
+        let text = owed_lines(&list);
+        assert_eq!(text, "\\\\.\\DISPLAY1\t1\t35\t0\n\\\\.\\DISPLAY2\t0\t80\t10\n");
+        assert_eq!(parse_owed(&text), list);
+        // Files from before 2.4.3 have no dimmed level.
+        assert_eq!(parse_owed("\\\\.\\DISPLAY2\t0\t80\n"), [owed(r"\\.\DISPLAY2", 0, 80, None)]);
+        assert!(parse_owed("junk\nx\ty\n").is_empty());
+    }
+
+    /// The night of 17 December: the undim was sent while the screens were still asleep and
+    /// lost, so the monitor sat at the dim level. Dimming again must not take that for normal.
+    #[test]
+    fn a_dim_keeps_brightness_that_never_came_back() {
+        let still_owed = owed(r"\\.\DISPLAY2", 0, 80, Some(0));
+        assert_eq!(normal_level(Some(&still_owed), 0), 80);
+        // Changed by hand since: what it is now is normal.
+        assert_eq!(normal_level(Some(&still_owed), 55), 55);
+        assert_eq!(normal_level(None, 40), 40);
+    }
+
+    #[test]
+    fn brightness_goes_back_only_to_a_monitor_still_dimmed() {
+        let o = owed(r"\\.\DISPLAY2", 0, 80, Some(0));
+        assert_eq!(step(&o, None), Step::Wait, "asleep or not answering: try again later");
+        assert_eq!(step(&o, Some(0)), Step::Set(80));
+        assert_eq!(step(&o, Some(80)), Step::Done);
+        assert_eq!(step(&o, Some(55)), Step::Forget, "someone set it by hand");
+        let old_file = owed(r"\\.\DISPLAY2", 0, 80, None);
+        assert_eq!(step(&old_file, Some(55)), Step::Set(80));
     }
 
     #[test]

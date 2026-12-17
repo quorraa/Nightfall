@@ -9,7 +9,7 @@ use std::net::TcpListener;
 use std::os::windows::io::FromRawSocket;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::guard::{Env, NightGuard};
@@ -316,6 +316,27 @@ fn read_raw_input(handle: isize) {
     }
 }
 
+/// The displays' state (0 off, 1 on, 2 dimmed by Windows) and when they last came on;
+/// None until they've been seen coming on, as at startup, when they count as long on.
+static DISPLAYS: Mutex<(u32, Option<Instant>)> = Mutex::new((1, None));
+
+/// Record a display state report; true when the displays just came on from off.
+fn display_state_changed(state: u32) -> bool {
+    let mut d = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    let woke = d.0 == 0 && state != 0;
+    d.0 = state;
+    if woke {
+        d.1 = Some(Instant::now());
+    }
+    woke
+}
+
+/// How long the displays have been on, or None while they're off.
+pub fn displays_on_for() -> Option<Duration> {
+    let d = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    (d.0 != 0).then(|| d.1.map_or(Duration::MAX, |at| at.elapsed()))
+}
+
 /// Some(result) when the message is handled here, None to pass it to DefWindowProc.
 fn on_message(hwnd: HWND, msg: u32, w: usize, l: isize) -> Option<isize> {
     match msg {
@@ -325,6 +346,12 @@ fn on_message(hwnd: HWND, msg: u32, w: usize, l: isize) -> Option<isize> {
             let guid = unsafe { setting.cast::<GUID>().read_unaligned() };
             if guid == GUID_CONSOLE_DISPLAY_STATE {
                 let state = unsafe { setting.add(20).read() } as u32;
+                if display_state_changed(state) {
+                    std::thread::spawn(|| {
+                        std::thread::sleep(crate::screens::WAKE_SETTLE);
+                        crate::screens::displays_woke();
+                    });
+                }
                 if GUARD.display_changed(state) {
                     std::thread::spawn(|| {
                         std::thread::sleep(SETTLE);
